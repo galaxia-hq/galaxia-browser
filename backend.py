@@ -31,7 +31,7 @@ import sqlite3
 import threading
 from typing import Callable, Dict, List, Optional, Tuple
 
-from app_kit import App, AppError, Caller, Host, Instance, Response, ToolResult, context_stream
+from application_layer.app_kit import App, AppError, Caller, Host, Instance, Response, ToolResult, context_stream
 
 from . import core, visited
 

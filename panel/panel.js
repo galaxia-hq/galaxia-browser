@@ -1,4 +1,4 @@
-// The Browser's panel (ag_apps/browser/; app_kit/DESIGN.md step 8): a Chrome tab the user and the agent attached to
+// The Browser's panel (ag_apps/browser/; application_layer/app_kit/DESIGN.md step 8): a Chrome tab the user and the agent attached to
 // it use together -- its bar (back, forward, reload, the address, Pick, Area, "⋯"), its tabs when it has more than
 // one, and its screen, as Chrome casts it over the Browser's stream (`listen`), at the panel's own size (`resize`), the
 // page laid out to it. In the ag desktop app the tab's own native page is laid over the screen instead (ag.native):
@@ -16,7 +16,7 @@
   "use strict";
 
   // ---------------------------------------------------------------- helpers (the dashboard page's own, small)
-  const el = window.agKit.el;                       // the panels' kit (app_kit/js/kit.js)
+  const el = window.agKit.el;                       // the panels' kit (application_layer/app_kit/js/kit.js)
   const svgEl = (tag, attrs = {}) => {
     const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
@@ -186,7 +186,7 @@
   bwHistory(b);
   new ResizeObserver(() => bwResize(b)).observe(b.stage);
 
-  // In the ag app (desktop/DESIGN.md), the tab's own native page is placed over the screen (ag.native): the stream
+  // In the ag app (frontend/desktop/DESIGN.md), the tab's own native page is placed over the screen (ag.native): the stream
   // sends no screen, and the panel says which page it shows.
   function bwNative(b) {
     if (!NATIVE) return;
@@ -502,7 +502,7 @@
     const i = b.state?.active;
     return post("tab", { action: "zoom", step, ...(Number.isInteger(i) ? { index: i } : {}) }).catch(bwSay(b));
   }
-  // A browser's own keys, as Chrome's (desktop/src/keys.ts has them for the app's own pages): done on the Browser,
+  // A browser's own keys, as Chrome's (frontend/desktop/src/keys.ts has them for the app's own pages): done on the Browser,
   // and true; else false, the key the page's (or the dashboard's). Cmd+T, Cmd+W and Cmd+1..9 reach the panel only in
   // the ag app: an ordinary browser keeps them.
   function bwKey(b, ev) {

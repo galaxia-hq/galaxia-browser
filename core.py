@@ -1,6 +1,6 @@
-"""The Browser app's core (ag_apps/browser/; app_kit/DESIGN.md step 8): a Chrome tab the user and an agent use
+"""The Browser app's core (ag_apps/browser/; application_layer/app_kit/DESIGN.md step 8): a Chrome tab the user and an agent use
 together. The user sees the tab live in the app's panel and clicks, types and navigates in it; the agent -- an ACTOR of
-the gatherer attached to the Browser (made with it: ag_dashboard/app_agents.py) -- uses it through the app's tools
+the gatherer attached to the Browser (made with it: application_layer/dashboard/app_agents.py) -- uses it through the app's tools
 (browser_<tool>, the dashboard's tool gateway). Moved from the dashboard (its browser.py) as it was: what changed is
 how it reaches the rest -- the paths of the home (`HOME`), its own database (`DB_PATH`), what it tells its agent
 (`Browsers.tell`), the ag app's link (the host's: backend.py's `native`). What each piece is:
@@ -334,7 +334,7 @@ def ua_metadata(cdp: "Cdp") -> Optional[dict]:
 
 
 def available() -> bool:
-    """Whether a Browser can be started here: a Chrome -- the ag app's (desktop/DESIGN.md), the dashboard's own, or the
+    """Whether a Browser can be started here: a Chrome -- the ag app's (frontend/desktop/DESIGN.md), the dashboard's own, or the
     user's (`mode`) -- on Unix (its own is handed its pipe by a shell)."""
     return os.name == "posix" and (mode() in ("app", "mine") or executable() is not None)
 
@@ -671,7 +671,7 @@ class Unanswered(BrowserError):
 
 
 class AppCdp(Cdp):
-    """The ag app's Chromium (desktop/DESIGN.md, "The app link"): the app connected to the dashboard (api/desktop.py's
+    """The ag app's Chromium (frontend/desktop/DESIGN.md, "The app link"): the app connected to the dashboard (api/desktop.py's
     socket) and plays the browser's part over it -- its targets are its native pages, each session one page's own
     in-app connection. Messages come in by `got` (from the socket's task) and go out by `send` (to it, from any thread);
     the app opens no port. Stopping it closes the socket: the app closes its pages, to open them again when it connects
@@ -763,7 +763,7 @@ PAUSED = ("This Browser is paused while the ag app is closed: its pages live in 
 
 
 def app_marker() -> str:
-    """The home's mark that its Browsers live in the ag app (desktop/DESIGN.md, "Which Browsers live in the app"): made
+    """The home's mark that its Browsers live in the ag app (frontend/desktop/DESIGN.md, "Which Browsers live in the app"): made
     when the app first connects; its Browsers are paused, not moved, while the app is closed."""
     return os.path.join(HOME, "dashboard", "desktop-browsers")
 
@@ -1044,7 +1044,7 @@ class Tab:
         self.windowed = False                           # a popup window a page opened (`popup_window`): no video for it
         self.visited = ""                               # the page last kept as opened in it (`Browser._visited`)
         # what a browser's tab strip and bar show of it (`Browser._look`): its site's icon, whether it can go back or
-        # forward; opened by the agent; and, in the ag app only (its page's own: desktop/src/browsers.ts), whether it
+        # forward; opened by the agent; and, in the ag app only (its page's own: frontend/desktop/src/browsers.ts), whether it
         # plays sound, is muted, and its zoom
         self.icon = ""
         self.back = self.fwd = False
@@ -1539,7 +1539,7 @@ class Browser:
 
     @staticmethod
     def _sounds(tab: Tab, info: dict) -> bool:
-        """In the ag app, what its page says of itself beyond Chrome's (desktop/src/browsers.ts `info`): whether it
+        """In the ag app, what its page says of itself beyond Chrome's (frontend/desktop/src/browsers.ts `info`): whether it
         plays sound, is muted, and its zoom. Whether any changed."""
         was = (tab.audible, tab.muted, tab.zoom)
         if isinstance(info.get("audible"), bool):
@@ -2450,7 +2450,7 @@ class Browser:
         return tab.zoom
 
     def browser_key(self, key: str, tab: Optional[Tab] = None) -> None:
-        """A browser's own key, pressed on a page in the ag app (desktop/src/keys.ts `browserKey`), done as Chrome
+        """A browser's own key, pressed on a page in the ag app (frontend/desktop/src/keys.ts `browserKey`), done as Chrome
         does it: on the Browser it is a tab of. Its zoom keys the app does itself."""
         try:
             with self.lock:
@@ -2649,7 +2649,7 @@ class Browser:
         self.note("pressed Esc to stop you")
         self._publish()
 
-    # -- the ag app's native page (desktop/DESIGN.md, "What the dashboard draws over the page", "Your input"): the
+    # -- the ag app's native page (frontend/desktop/DESIGN.md, "What the dashboard draws over the page", "Your input"): the
     # dashboard can't draw over it, and the user's input goes to it, not through `input`
 
     def _draw_cues(self, s: dict) -> None:
@@ -3500,7 +3500,7 @@ UI_JS = r"""(() => {
 })()"""
 
 
-# The ag app's native pages (desktop/DESIGN.md, "What the dashboard draws over the page"): the dashboard can't draw over
+# The ag app's native pages (frontend/desktop/DESIGN.md, "What the dashboard draws over the page"): the dashboard can't draw over
 # a native page, so what it draws over the screen elsewhere is drawn in the page itself -- by CUES_JS, in a world of its
 # own (the page's scripts neither see nor change its variables), its marks in a closed shadow root they can't reach into,
 # never taking a pointer event but while the user drags an Area. It tells ag, by its binding, what the user does in the

@@ -134,6 +134,7 @@ class AppTest(Faked):
         os.makedirs(os.path.join(self.home, "dashboard", "browser", "Default"))
         with open(os.path.join(self.home, "dashboard", "browser", "Default", "Cookies"), "w") as fh:
             fh.write("logins")
+        os.symlink("otherhost-12345", os.path.join(self.home, "dashboard", "browser", "SingletonLock"))   # its Chrome's
         open(os.path.join(self.home, "dashboard", "desktop-browsers"), "w").close()
         old = os.path.join(self.home, "dashboard.db")
         conn = sqlite3.connect(old)
@@ -144,8 +145,10 @@ class AppTest(Faked):
         conn.close()
         fake = self.fake()
         with open(os.path.join(core.profile_dir(), "Default", "Cookies")) as fh:
-            self.assertEqual(fh.read(), "logins")                              # moved into the app's folder
-        self.assertFalse(os.path.exists(os.path.join(self.home, "dashboard", "browser")))
+            self.assertEqual(fh.read(), "logins")                              # copied into the app's folder
+        self.assertTrue(os.path.exists(os.path.join(self.home, "dashboard", "browser", "Default", "Cookies")))  # kept
+        self.assertFalse(os.path.lexists(os.path.join(core.profile_dir(), "SingletonLock")))   # not the other's lock
+        self.assertFalse(os.path.lexists(core.profile_dir() + ".copying"))
         self.assertEqual(core.app_marker(), os.path.join(self.data, "desktop-browsers"))
         self.assertTrue(os.path.exists(core.app_marker()))
         i = fake.dashboard.open(self.root, {"adopted": True}, gatherer="g", instance_id=KEY)

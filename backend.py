@@ -351,18 +351,26 @@ def home_of(data: str) -> str:
 
 def _from_before(home: str) -> None:
     """What the dashboard kept of its Browsers before the Browser kept it itself (core.DATA): its Chrome's profile (the
-    logins made in it) and the desktop app's mark, moved here; the Browsers' tabs (dashboard.db's `browser`) copied
-    (`_import`); and the pages in the Chrome's history added to the address bar's (`_seed`). Each once: what is here
-    already stays."""
+    logins made in it) and the desktop app's mark, copied here -- never moved: an older dashboard on the same home goes
+    on using its own, and a Chrome of its may hold the profile open -- leaving out Chrome's locks (Singleton*: a copy
+    that kept them would name that other Chrome as the profile's owner); the Browsers' tabs (dashboard.db's `browser`)
+    copied (`_import`); and the pages in the Chrome's history added to the address bar's (`_seed`). Each once: what is
+    here already stays."""
     old = os.path.join(home, "dashboard")
     for was, now in ((os.path.join(old, "browser"), core.profile_dir()),
                      (os.path.join(old, "desktop-browsers"), core.app_marker())):
         if os.path.lexists(was) and not os.path.lexists(now):
+            part = now + ".copying"                      # whole or not at all: a copy cut off is started again
             try:
                 os.makedirs(os.path.dirname(now), exist_ok=True)
-                shutil.move(was, now)
+                shutil.rmtree(part, ignore_errors=True)
+                if os.path.isdir(was):
+                    shutil.copytree(was, part, symlinks=True, ignore=shutil.ignore_patterns("Singleton*"))
+                else:
+                    shutil.copy2(was, part)
+                os.replace(part, now)
             except OSError:
-                pass                                     # (left there: tried again next time)
+                shutil.rmtree(part, ignore_errors=True)  # (left there: tried again next time)
     _import(os.path.join(home, "dashboard.db"))
     _seed(core.profile_dir())
 

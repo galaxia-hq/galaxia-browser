@@ -56,7 +56,7 @@
 
   // ---------------------------------------------------------------- Galaxia around it, and its backend
   const galaxia = await Galaxia.connect();
-  const NATIVE = galaxia.has("ui.native_place");          // in the desktop app: its native pages
+  const NATIVE = galaxia.has("ui.nativePlace");          // in the desktop app: its native pages
   const PAGE = Math.random().toString(36).slice(2, 12);    // this panel, as its Browser knows it: whether it is seen
   // its backend's routes (backend.py): what it is asked, its JSON answer (a refusal: an Error, its message the backend's)
   const post = (what, body) => galaxia.request(what, body || {});

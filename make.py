@@ -1,12 +1,12 @@
 """Writes what the Browser's manifest names from its core, so the two never differ: tools.json (core.TOOLS, each
 answered by the backend) and instructions.md (core.instructions()). Run after changing either:
 
-    python -m ag_apps.browser.make
+    python make.py          (in the app's folder)
 """
 import json
 import os
 
-from . import core
+import core
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 

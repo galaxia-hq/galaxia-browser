@@ -1,17 +1,17 @@
-// The Browser's panel (ag_apps/browser/; application_layer/app_kit/DESIGN.md step 8): a Chrome tab the user and the agent attached to
-// it use together -- its bar (back, forward, reload, the address, Pick, Area, "⋯"), its tabs when it has more than
-// one, and its screen, as Chrome casts it over the Browser's stream (`listen`), at the panel's own size (`resize`), the
-// page laid out to it. In the ag desktop app the tab's own native page is laid over the screen instead (ag.native):
-// the stream sends no screen then. What the user does on the screen -- mouse, wheel, keys, a paste -- goes to the tab
-// as Chrome's own input (`queue`); Cmd+C copies what the page has selected. Pick: the element clicked, outlined as the
-// pointer moves over the page; Area: a box dragged over it. Each pick a chip under the page, told the agent at once
-// (backend.py: a message of the Browser's in its channel), and a ref its tools take; put away after the user's next
-// message to it. What the agent does is outlined on the screen and said in a line under it (`feed`), done or not; the
-// element it acted on flashes, its outline fading over 3 s. While the panel is seen (`watch`), each action is first
-// shown coming -- the agent's pointer moved to it, "Next: ..." -- a moment before it is done, and Esc, or Stop, stops it.
+// The Browser's panel: a Chrome tab the user and the agent attached to it use together -- its bar (back, forward,
+// reload, the address, Pick, Area, "⋯"), its tabs when it has more than one, and its screen, as Chrome casts it over
+// the Browser's stream (`listen`), at the panel's own size (`resize`), the page laid out to it. In the desktop app the
+// tab's own native page is laid over the screen instead (galaxia.ui.nativePlace: `bwNative`): the stream sends no
+// screen then. What the user does on the screen -- mouse, wheel, keys, a paste -- goes to the tab as Chrome's own input
+// (`queue`); Cmd+C copies what the page has selected. Pick: the element clicked, outlined as the pointer moves over the
+// page; Area: a box dragged over it. Each pick a chip under the page, told the agent at once (backend.py: a message of
+// the Browser's in its channel), and a ref its tools take; put away after the user's next message to it. What the agent
+// does is outlined on the screen and said in a line under it (`feed`), done or not; the element it acted on flashes,
+// its outline fading over 3 s. While the panel is seen (`watch`), each action is first shown coming -- the agent's
+// pointer moved to it, "Next: ..." -- a moment before it is done, and Esc, or Stop, stops it.
 //
-// Moved from the dashboard's page (legacy/20-browser.js) as it was: what changed is how it reaches the rest -- its
-// backend's routes on the app's own origin (`post`, `listen`), the SDK for the theme, its agent, the native page.
+// It reaches the rest through the panel kit's `galaxia` object (Galaxia.connect(): the theme, its agent, a link handed
+// to it, the native page) and its backend's routes on the app's own origin (`post`, `get`, `listen`).
 (async function () {
   "use strict";
 
@@ -54,12 +54,12 @@
   const clock = (t) => t ? new Date(t * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "–";
   const ago = agKit.ago;                             // as the dashboard says it (the panels' kit)
 
-  // ---------------------------------------------------------------- the dashboard around it, and its backend
-  const ag = await AgApp.connect();
-  const BASE = `/api/w/${encodeURIComponent(ag.gatherer)}/${ag.instance}`;
-  const NATIVE = ag.native.available;
+  // ---------------------------------------------------------------- Galaxia around it, and its backend
+  const galaxia = await Galaxia.connect();
+  const BASE = `/api/w/${encodeURIComponent(galaxia.instance.group)}/${galaxia.instance.id}`;
+  // in the desktop app, its native pages: placing none there is refused anywhere else
+  const NATIVE = await galaxia.ui.nativePlace(null).then(() => true, () => false);
   const PAGE = Math.random().toString(36).slice(2, 12);    // this panel, as its Browser knows it: whether it is seen
-  const agent = () => ag.agents.attached[0] || "";
   // its Browser's routes (`what`), or, `top`, the backend's own for every Browser (/api/<what>: logins)
   async function post(what, body, top = false) {
     const res = await fetch(`${top ? "/api" : BASE}/${what}`, { method: "POST", headers: { "Content-Type": "application/json" },
@@ -85,7 +85,9 @@
   }
   const bwSay = () => (e) => say(`Browser: ${e.message}`);
   // the user, about to say what they mean by what they picked: the agent's message box, in its pane
-  const toAgent = () => { const c = agent(); if (c) ag.agents.focus(c).catch(() => {}); };
+  const toAgent = () => {
+    galaxia.agents.attached().then((got) => { if (got && got[0]) return galaxia.ui.focus(String(got[0])); }).catch(() => {});
+  };
 
   // ---------------------------------------------------------------- the view
   const b = { state: null, frameSize: [0, 0], mode: null, queue: [], sending: false, hovering: false, drag: null, sized: "",
@@ -186,12 +188,72 @@
   bwHistory(b);
   new ResizeObserver(() => bwResize(b)).observe(b.stage);
 
-  // In the ag app (frontend/desktop/DESIGN.md), the tab's own native page is placed over the screen (ag.native): the stream
+  // The native page over the screen, in the desktop app (native_view): where the screen is, and whether something of
+  // the panel's own is over it (a menu, the address bar's suggestions: `covered`), told the page each frame and every
+  // 250 ms while one is shown (galaxia.ui.nativePlace) -- a panel without one is not woken each frame for nothing.
+  // While it is covered the desktop app sends a still picture of it (galaxia.ui.nativeStills), drawn in the screen's
+  // own <img>, under what covers it; once it is drawn, the desktop app is told (galaxia.ui.nativeDrawn) and hides the
+  // page, so the panel's own menu shows over its picture.
+  const NATIVE_GRID = 5;                               // points across and down the screen looked at for something over it
+  const native = { target: "", told: "", loop: null, stillAsked: 0 };
+  function nativeShow(target) {
+    native.target = target;
+    nativeReport();
+    nativeLook();
+  }
+  function nativeCovered(r) {
+    for (let i = 0; i < NATIVE_GRID; i++)
+      for (let j = 0; j < NATIVE_GRID; j++) {
+        const hit = document.elementFromPoint(r.left + (r.width * (i + 0.5)) / NATIVE_GRID, r.top + (r.height * (j + 0.5)) / NATIVE_GRID);
+        if (hit && hit !== b.stage && hit !== b.img) return true;
+      }
+    return false;
+  }
+  function nativeReport() {
+    let place = null;
+    if (native.target && b.stage.isConnected) {
+      const r = b.stage.getBoundingClientRect();
+      if (r.width >= 2 && r.height >= 2 && b.stage.checkVisibility())
+        place = { target: native.target, x: r.left, y: r.top, w: r.width, h: r.height, covered: nativeCovered(r) };
+    }
+    const said = JSON.stringify(place);
+    if (said === native.told) return;
+    native.told = said;
+    galaxia.ui.nativePlace(place).catch(() => { native.told = ""; });
+  }
+  function nativeLook() {
+    if (native.loop || !native.target) return;
+    const me = (native.loop = { interval: setInterval(() => step(), 250) });
+    const step = () => {
+      if (native.loop !== me) return false;
+      if (!native.target) { clearInterval(me.interval); native.loop = null; return false; }
+      nativeReport();
+      return true;
+    };
+    const tick = () => { if (step()) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  async function nativeStill(still) {
+    const n = ++native.stillAsked;
+    if (!still || still.target !== native.target) return;
+    const img = b.img;                                 // (the JPEG frames' own: none come in the desktop app)
+    if (!still.url) { img.hidden = true; return; }
+    img.src = still.url;
+    Object.assign(img.style, { width: `${b.stage.clientWidth}px`, height: `${b.stage.clientHeight}px` });
+    await img.decode().catch(() => {});
+    if (n !== native.stillAsked) return;
+    img.hidden = false;
+    await nextFrame();                                 // (drawn in this frame, on screen by the next)
+    await nextFrame();
+    if (n === native.stillAsked) galaxia.ui.nativeDrawn(still.target).catch(() => {});
+  }
+  // In the desktop app (native_view), the tab's own native page is placed over the screen (`nativeShow`): the stream
   // sends no screen, and the panel says which page it shows.
   function bwNative(b) {
     if (!NATIVE) return;
     const st = b.state || {}, tab = st.tabs?.[st.active];
-    if (tab && tab.target) ag.native.show(b.stage, tab.target); else ag.native.hide();
+    nativeShow(tab && tab.target ? String(tab.target) : "");
     b.framed = !!tab;                                  // the page shows over the view: nothing to wait for under it
     // Pick and Area run in the page (core.py's set_mode): the buttons say which is on; a pick made, the agent's message
     // box has the keys (the native page had them)
@@ -201,39 +263,90 @@
     if (b.picksSeen !== undefined && picks > b.picksSeen) toAgent();
     b.picksSeen = picks;
   }
-  // The Browser's stream: its state and screen. While the panel is out of sight, it says so (`hidden`), as the
-  // dashboard's page did while its tab was.
+  // The Browser's stream: its state and screen, as its backend sends them (backend.py's SCREEN): one message after
+  // another, each its head's length (4 bytes), its head (JSON: `e` what it is), its bytes' length and its bytes -- a
+  // JPEG frame's, a video chunk's, as they are. Joined again `retry` ms after it ends (2 s, unless it said). While
+  // the panel is out of sight, it says so (`hidden`), as the dashboard's page did while its tab was.
   function bwListen(b) {
     if (b.es) return;
     b.seenNow = seen();                                // what joining says: told again only once it changes
     const q = new URLSearchParams({ page: PAGE,
                                     ...(NATIVE ? { native: "1" } : typeof VideoDecoder === "function" ? { video: "1" } : {}),
                                     ...(!b.seenNow ? { hidden: "1" } : {}) });
-    const es = b.es = new EventSource(`${BASE}/stream?${q}`);
-    es.addEventListener("state", (ev) => {
-      b.state = JSON.parse(ev.data);
+    // (b.es: the stream, joined or to be joined again -- the panel's word on being seen goes on meanwhile)
+    const es = b.es = { stop: new AbortController(), retry: 2000, ended: false };
+    const again = () => {
+      if (b.es !== es || es.ended) return;
+      es.ended = true;
+      setTimeout(() => { if (b.es === es) { b.es = null; bwListen(b); } }, es.retry);
+    };
+    fetch(`${BASE}/stream?${q}`, { signal: es.stop.signal, cache: "no-store" }).then(async (res) => {
+      if (!res.ok || !res.body) return again();
+      const reader = res.body.getReader();
+      let buf = new Uint8Array(0);
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || b.es !== es) { if (!done) reader.cancel().catch(() => {}); break; }
+        buf = bwJoined(buf, value);
+        let at = 0;
+        for (;;) {
+          const m = bwMessage(buf, at);
+          if (!m) break;
+          at = m.end;
+          if (b.es === es) bwTake(b, es, m.head, m.data);
+        }
+        buf = buf.subarray(at);
+      }
+      again();
+    }).catch(again);
+  }
+  const bwDecoder = new TextDecoder();
+  function bwJoined(a, more) {
+    if (!a.length) return more;
+    const out = new Uint8Array(a.length + more.length);
+    out.set(a);
+    out.set(more, a.length);
+    return out;
+  }
+  // the message starting at `at` in `buf`, if all of it is there: {head, data, end}
+  function bwMessage(buf, at) {
+    if (buf.length < at + 4) return null;
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const hn = view.getUint32(at);
+    if (buf.length < at + 8 + hn) return null;
+    const dn = view.getUint32(at + 4 + hn);
+    if (buf.length < at + 8 + hn + dn) return null;
+    const head = JSON.parse(bwDecoder.decode(buf.subarray(at + 4, at + 4 + hn)));
+    return { head, data: buf.slice(at + 8 + hn, at + 8 + hn + dn), end: at + 8 + hn + dn };
+  }
+  function bwTake(b, es, head, data) {
+    if (head.e === "state") {
+      b.state = head.s || {};
       bwNative(b);
       bwDraw(b);
-    });
-    es.addEventListener("frame", (ev) => {
-      const f = JSON.parse(ev.data);
-      b.img.src = `data:image/jpeg;base64,${f.data}`;
-      if (f.w && f.h && (f.w !== b.frameSize[0] || f.h !== b.frameSize[1])) {
-        b.frameSize = [f.w, f.h];
-        Object.assign(b.img.style, { width: `${f.w}px`, height: `${f.h}px` });
+    } else if (head.e === "frame") {
+      const url = URL.createObjectURL(new Blob([data], { type: "image/jpeg" }));
+      const was = b.imgUrl;
+      b.imgUrl = url;
+      b.img.src = url;
+      if (was) setTimeout(() => URL.revokeObjectURL(was), 1000);   // (once the new one has taken its place)
+      if (head.w && head.h && (head.w !== b.frameSize[0] || head.h !== b.frameSize[1])) {
+        b.frameSize = [head.w, head.h];
+        Object.assign(b.img.style, { width: `${head.w}px`, height: `${head.h}px` });
       }
       if (b.img.hidden) { b.img.hidden = false; b.cv.hidden = true; }
       b.framed = true;
       b.cover.hidden = true;
-    });
-    es.addEventListener("video", (ev) => bwVideo(b, JSON.parse(ev.data)));
-    es.onerror = () => { if (es.readyState === EventSource.CLOSED && b.es === es) { b.es = null; setTimeout(() => bwListen(b), 2000); } };
+    } else if (head.e === "video") {
+      bwVideo(b, head, data);
+    } else if (head.e === "retry" && Number.isFinite(head.ms)) {
+      es.retry = Math.max(0, head.ms);
+    }
   }
   // The screen as video, where the backend sends it so (its own Chrome: video.py): each chunk decoded and drawn on the
   // canvas where the JPEG frames' image is -- the page at its own size, from its top left, so a click lands where it
   // would on the image. A key frame (re)starts the decoder; one failing, the stream is joined again, for a key frame.
-  const bwBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  function bwVideo(b, c) {
+  function bwVideo(b, c, data) {
     if (c.t === "key" && c.codec) {
       const kind = `${c.codec} ${c.w}x${c.h}`;
       if (!b.dec || b.dec.state === "closed" || b.decKind !== kind) {
@@ -245,7 +358,7 @@
       b.keyed = true;
     }
     if (!b.dec || b.dec.state !== "configured" || !b.keyed) return;
-    try { b.dec.decode(new EncodedVideoChunk({ type: c.t, timestamp: c.ts, data: bwBytes(c.d) })); } catch (e) { bwVideoLost(b); }
+    try { b.dec.decode(new EncodedVideoChunk({ type: c.t, timestamp: c.ts, data })); } catch (e) { bwVideoLost(b); }
   }
   function bwShowVideo(b, f) {
     const cv = b.cv, vw = (b.state && b.state.viewport && b.state.viewport[0]) || f.displayWidth;
@@ -263,7 +376,7 @@
   function bwVideoLost(b) {
     try { if (b.dec && b.dec.state !== "closed") b.dec.close(); } catch (e) { /* gone already */ }
     b.dec = null; b.keyed = false;
-    if (b.es) { b.es.close(); b.es = null; bwListen(b); }
+    if (b.es) { const es = b.es; b.es = null; es.stop.abort(); bwListen(b); }
   }
   // The view's size, told: the page laid out to it (and the agent's screenshots at it).
   function bwResize(b) {
@@ -478,7 +591,7 @@
   // the box focused again once that is done, as the dashboard focuses the panel's frame for it, its own focus lost.
   function bwTakeKeys(b, focus) {
     focus();
-    if (NATIVE) ag.native.release().then(focus, () => {});
+    if (NATIVE) galaxia.ui.nativeRelease().then(focus, () => {});
   }
   function bwNewTab(b) {
     post("tab", { action: "new" }).then(() => bwAddrFocus(b)).catch(bwSay(b));
@@ -576,14 +689,14 @@
   // The Browsers' pages shown in the dashboard's theme, as one's own Chrome shows them in the system's (core.py's
   // `set_scheme`): told at the start, on each change of the theme, and when the panel is looked at again (another
   // panel, in another theme, may have told its own meanwhile).
-  let scheme = "";
+  let scheme = "", theme = "light";
   function tellScheme(again = false) {
-    const s = (ag.theme.current && ag.theme.current.mode) || "light";
+    const s = theme || "light";
     if (s === scheme && !again) return;
     scheme = s;
     post("scheme", { scheme: s }).catch(() => { scheme = ""; });
   }
-  ag.theme.on(() => tellScheme());
+  galaxia.ui.theme((t) => { theme = (t && t.mode) || "light"; tellScheme(); });   // (what it is now, first)
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") tellScheme(true); });
 
   // What the agent did (core.py's `show`: the state's `actions`), as the user is told it: the latest in a line under
@@ -1079,8 +1192,8 @@
   // The address bar's suggestions: the pages the Browsers went to (backend.py's `visited`: visited.py), under it as the
   // user types -- Up/Down to one (the box then has its address), Enter or a click opens it, Esc closes them (the box
   // has what was typed again); its x, or Shift+Delete on the one picked, forgets it. They lie over the page: in the ag
-  // app the native page is then its still picture -- which the shade over the whole page makes sure of (ag.native looks
-  // at points across it for something over it), a click on it closing them.
+  // app the native page is then its still picture -- which the shade over the whole page makes sure of (`nativeReport`
+  // looks at points across it for something over it), a click on it closing them.
   function bwHistory(b) {
     const list = el("div", { class: "bw-menu hist", id: "bw-hist", role: "listbox", "aria-label": "Visited pages", hidden: "" });
     const shade = el("div", { class: "hist-shade", hidden: "" });
@@ -1313,11 +1426,11 @@
   // ---------------------------------------------------------------- started
   // a link clicked in the dashboard, in an agent's pane (the open-url intent): opened here -- in the tab shown, if this
   // Browser was just opened for it, else in a new tab (backend.py's `open`)
-  ag.intents.on("open-url", (d) => {
+  galaxia.intents.on("open-url", (d) => {
     if (d && d.url) post("open", { url: String(d.url) }).catch(bwSay(b));
   });
   // its agent's next message, seen by the backend, puts the picks away: drawn again with the state that says so
-  tellScheme();
+  if (NATIVE) galaxia.ui.nativeStills((still) => nativeStill(still));
   bwListen(b);
   bwDraw(b);
   requestAnimationFrame(() => bwResize(b));

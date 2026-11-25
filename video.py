@@ -1,7 +1,7 @@
-"""A Browser's screen as video (browser.py), for the dashboard's own Chrome: sharper and quicker than the screencast's
-JPEG frames, which stay for the user's own Chrome and whenever the video can't run.
+"""A Browser's screen as video (core.py), for the app's own Chrome: sharper and quicker than the screencast's JPEG
+frames, which stay for the user's own Chrome and whenever the video can't run.
 
-    the capture   a CAPTURER: a page of an extension of the dashboard's (EXTENSION, written to the home and loaded into
+    the capture   a CAPTURER: a page of an extension of the app's (EXTENSION, written to its folder and loaded into
                   that Chrome over its pipe: Extensions.loadUnpacked, Chrome started with
                   --enable-unsafe-extension-debugging), one page per Browser. The extension's button is pressed on the
                   Browser's tab shown (Extensions.triggerAction): that lets it capture the tab (chrome.tabCapture, as
@@ -12,8 +12,9 @@ JPEG frames, which stay for the user's own Chrome and whenever the video can't r
                   answers at once); the hardware one, which takes some seconds to start the first time in a Chrome,
                   warmed up meanwhile and taken over to once it answers. A frame's size changing (the view resized): a
                   new encoder, a key frame
-    the chunks    to the Browser (a binding, over the DevTools connection), to each page watching it that can decode
-                  video (`Viewer`, the page's stream): it draws them on a canvas where the JPEG frames' image was. A page
+    the chunks    to the Browser (a binding, over the DevTools connection: base64, decoded once here), to each page
+                  watching it that can decode video (`Viewer`, the page's stream, which carries them as bytes): it draws
+                  them on a canvas where the JPEG frames' image was. A page
                   joining, or behind, gets a key frame made again of the last frame: a page not changing makes none
     the sizes     the capture is of the tab's window's page, at its size: each tab has a window of its own (browser.py's
                   `new_target`), sized to the view -- the window's bars measured once on the capturer's window; more,
@@ -22,6 +23,8 @@ JPEG frames, which stay for the user's own Chrome and whenever the video can't r
                   page at its own size, from its top left)
 
 Standard library only."""
+import base64
+import binascii
 import json
 import os
 import sys
@@ -143,9 +146,9 @@ window.agStop = () => {
 """
 
 
-def extension_dir(home_dir: str) -> str:
-    """The extension's files, written to the home (again only if they changed)."""
-    path = os.path.join(home_dir, "dashboard", "capture-ext")
+def extension_dir(data: str) -> str:
+    """The extension's files, written to the app's folder `data` (again only if they changed)."""
+    path = os.path.join(data, "capture-ext")
     os.makedirs(path, exist_ok=True)
     for name, text in (("manifest.json", json.dumps(MANIFEST, indent=1)), ("worker.js", WORKER),
                        ("capture.html", PAGE), ("capture.js", SCRIPT)):
@@ -163,14 +166,14 @@ def extension_dir(home_dir: str) -> str:
     return path
 
 
-def extension(cdp, home_dir: str) -> str:
+def extension(cdp, data: str) -> str:
     """The extension's id in `cdp`'s Chrome: loaded the first time (its worker waited for: its button pressed before
     that is lost), the same id after, for every Browser's capturer."""
     with LOADING:
         ext = getattr(cdp, "capture_extension", None)
         if ext:
             return ext
-        ext = cdp.call("Extensions.loadUnpacked", {"path": extension_dir(home_dir)})["id"]
+        ext = cdp.call("Extensions.loadUnpacked", {"path": extension_dir(data)})["id"]
         worker, end = f"chrome-extension://{ext}/worker.js", time.time() + 5
         while time.time() < end and not any(t.get("url") == worker for t in cdp.call(
                 "Target.getTargets", {"filter": [{"type": "service_worker"}]})["targetInfos"]):
@@ -200,10 +203,10 @@ class Capture:
     connection's reader, which must never wait on a call to Chrome: `lock` guards the fields only and is never held over
     a call; `busy` (a start, a move to another tab, a resize, one at a time) is, and is never taken on the reader."""
 
-    def __init__(self, owner: Callable[[str], None], home_dir: str, later: Callable[[Callable], None],
+    def __init__(self, owner: Callable[[str], None], data: str, later: Callable[[Callable], None],
                  on_change: Callable[[], None]):
         self.own = owner                    # registers a target or session id as the Browser's (its events routed to it)
-        self.home_dir = home_dir
+        self.data = data                    # the app's folder, where the extension is written
         self.later = later                  # a job run off the connection's reader (which a call to Chrome would block)
         self.on_change = on_change          # the Browser to look again at what it sends (`_recast`): video came or went
         self.lock = threading.RLock()
@@ -240,7 +243,7 @@ class Capture:
         """The capturer page's session in `cdp`'s Chrome: the extension loaded and its page opened, if they aren't."""
         if self.cdp is cdp and self.session is not None:
             return self.session
-        self.ext = extension(cdp, self.home_dir)
+        self.ext = extension(cdp, self.data)
         with WINDOWS:
             target = cdp.call("Target.createTarget", {"url": "about:blank", "newWindow": True})["targetId"]
             session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
@@ -399,7 +402,7 @@ class Capture:
             self.failed_on = tab if tab is not None else self.tab
             self.tab, self.ok, self.why = None, False, why
             cdp, session = self.cdp, self.session
-        print(f"dashboard: a Browser's video stopped ({why}): its JPEG frames instead"
+        print(f"browser: a Browser's video stopped ({why}): its JPEG frames instead"
               + (", for this tab until it goes to another page" if not self.usable(self.failed_on) else ""),
               file=sys.stderr, flush=True)
         if cdp is not None and session is not None:
@@ -497,7 +500,11 @@ class Capture:
                 self.later(self._refit)
         if first:
             self.on_change()
-        chunk = {"t": m["t"], "ts": m.get("ts") or 0, "d": m.get("d") or ""}
+        try:
+            data = base64.b64decode(m.get("d") or "", validate=True)
+        except (binascii.Error, ValueError, TypeError):
+            return None
+        chunk = {"t": m["t"], "ts": m.get("ts") or 0, "d": data}
         if m["t"] == "key":
             chunk.update(codec=m.get("codec"), w=m.get("w"), h=m.get("h"))
         return chunk

@@ -1,21 +1,22 @@
-"""The Browser app's core (ag_apps/browser/; application_layer/app_kit/DESIGN.md step 8): a Chrome tab the user and an agent use
-together. The user sees the tab live in the app's panel and clicks, types and navigates in it; the agent -- an ACTOR of
-the gatherer attached to the Browser (made with it: application_layer/dashboard/app_agents.py) -- uses it through the app's tools
-(browser_<tool>, the dashboard's tool gateway). Moved from the dashboard (its browser.py) as it was: what changed is
-how it reaches the rest -- the paths of the home (`HOME`), its own database (`DB_PATH`), what it tells its agent
-(`Browsers.tell`), the ag app's link (the host's: backend.py's `native`). What each piece is:
+"""The Browser app's core: a Chrome tab the user and an agent use together. The user sees the tab live in the app's panel
+and clicks, types and navigates in it; the agent -- an actor of the group attached to the Browser (started with it: the
+manifest's [agent]) -- uses it through the app's tools (browser_<tool>, as Galaxia gives an app's tools to its agents).
+It runs in the app's own process (backend.py), which hands it what it needs of Galaxia: its own folder (`DATA`), the
+home's config.toml (`CONFIG`), what it tells its agent (`Browsers.tell`), the desktop app's link (`Chrome.attach_app`).
+What each piece is:
 
-    the Chrome            `Chrome`: ONE Chrome for every Browser the dashboard serves, as the home's config.toml's
+    the Chrome            `Chrome`: ONE Chrome for every Browser the app serves, as the home's config.toml's
                           `[dashboard] browser_profile` says (`mode`) --
-                          - "own" (the default): the dashboard's own, headless, started on first use and stopped once
-                            none was used for IDLE_STOP; spoken to over a pipe (--remote-debugging-pipe, the Chrome
-                            DevTools Protocol), so it opens no port: nothing else on the machine can drive it. Its profile
-                            is the home's (<home>/dashboard/browser): logins made in it last, apart from the user's own
-                            Chrome. Its user agent is ordinary Chrome's, not headless Chrome's (`ordinary_ua`,
-                            `ua_metadata`): some sites refuse a headless one. Nor does it say it is driven
-                            (navigator.webdriver false: AUTOMATION_HIDDEN): Google refuses a sign-in in a Chrome that
-                            does ("This browser or app may not be secure"). Which Chrome: `[dashboard] browser`, else one installed
-                            (`executable`); none: no Browser is offered (`available`)
+                          - "own" (the default): the app's own, headless -- a child of the app's process -- started on
+                            first use and stopped once none was used for IDLE_STOP; spoken to over a pipe
+                            (--remote-debugging-pipe, the Chrome DevTools Protocol), so it opens no port: nothing else
+                            on the machine can drive it. Its profile is in the app's folder (`profile_dir`): logins made
+                            in it last, apart from the user's own Chrome. Its user agent is ordinary Chrome's, not
+                            headless Chrome's (`ordinary_ua`, `ua_metadata`): some sites refuse a headless one. Nor
+                            does it say it is driven (navigator.webdriver false: AUTOMATION_HIDDEN): Google refuses a
+                            sign-in in a Chrome that does ("This browser or app may not be secure"). Which Chrome:
+                            `[dashboard] browser`, else one installed (`executable`); none: no Browser is offered
+                            (`available`)
                           - "mine": the user's own Chrome, running, its logins and history -- its remote debugging turned
                             on by them (chrome://inspect/#remote-debugging, Chrome 144+), reached by a WebSocket to the
                             port its DevToolsActivePort names (`devtools_port`), once they click Allow in it; one
@@ -64,6 +65,7 @@ how it reaches the rest -- the paths of the home (`HOME`), its own database (`DB
 
 Standard library only."""
 import base64
+import binascii
 import collections
 import contextlib
 import functools
@@ -84,20 +86,17 @@ import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import harness_kit
+import video as browser_video
+import visited
+from tlds import TLDS
 
-from . import video as browser_video
-from . import visited
-from .tlds import TLDS
-
-HOME = os.environ.get("AG_HOME") or os.path.expanduser("~/.ag")   # the home, as ag finds it (backend.py sets it):
-                                      # its dashboard/ holds the Chrome's profile, downloads, uploads and the ag app's
-                                      # marks, where the dashboard kept them
-DB_PATH = ""                # the app's own database (backend.py: in its data folder)
+DATA = ""                   # the app's own folder (backend.py: galaxia.data.folder()): its database, its Chrome's
+                            # profile and log, downloads, the files given pages, the picks' pictures, the capture
+                            # extension, the mark that the desktop app keeps its Browsers
+CONFIG = ""                 # the home's config.toml (backend.py), whose [dashboard] browser, browser_profile and
+                            # browser_video say which Chrome, whose, and whether as video
 TOOL_PREFIX = "browser_"    # the tools as agents are given them (the tool gateway's <app>_<tool>)
 TELL_AFTER = 2.0            # seconds after the user last did something in a Browser that it is told its agent
-#: The environment a harness puts on its session, left out of the Chrome's (as the dashboard's sessions.py has it).
-PARENT_SESSION = tuple(sorted({v for h in harness_kit.HARNESSES.values() for v in h.session_env}))
 KEY = re.compile(r"[0-9a-f]{16}")
 IDLE_STOP = 600.0           # seconds the Chrome runs on with no Browser used
 CALL_WAIT = 20.0            # the most a call to Chrome is waited for
@@ -197,9 +196,14 @@ def _result(text: str, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], **({"isError": True} if error else {})}
 
 
+def db_path() -> str:
+    """The app's database, in its folder ("": none set, as a unit test may leave it -- SQLite's own, thrown away)."""
+    return os.path.join(DATA, "browser.db") if DATA else ""
+
+
 def _db() -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=8, isolation_level=None)
+    os.makedirs(DATA or ".", exist_ok=True)
+    conn = sqlite3.connect(db_path(), timeout=8, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA + ";\n" + visited.SCHEMA)
     return conn
@@ -217,7 +221,7 @@ def in_db(job: Callable[[sqlite3.Connection], Any]) -> Any:
 def _config() -> dict:
     try:
         import tomllib
-        with open(os.path.join(HOME, "config.toml"), "rb") as fh:
+        with open(CONFIG, "rb") as fh:
             got = tomllib.load(fh).get("dashboard")
     except (OSError, ValueError):
         return {}
@@ -340,16 +344,28 @@ def available() -> bool:
 
 
 def profile_dir() -> str:
-    return os.path.join(HOME, "dashboard", "browser")
+    """The app's own Chrome's profile: its logins, apart from the user's own Chrome's."""
+    return os.path.join(DATA, "profile")
 
 
 def downloads_dir() -> str:
-    return os.path.join(HOME, "dashboard", "downloads")
+    """Where its pages' downloads go -- the desktop app's too (frontend/desktop/src/main.ts's `downloads`)."""
+    return os.path.join(DATA, "downloads")
 
 
 def uploads_dir() -> str:
     """Where the files the user gives a page (its file chooser, a file dropped on it) are kept, UPLOAD_KEEP."""
-    return os.path.join(HOME, "dashboard", "uploads")
+    return os.path.join(DATA, "uploads")
+
+
+def pictures_dir() -> str:
+    """Where the pictures of what the user picked are kept, for the agent to read."""
+    return os.path.join(DATA, "pictures")
+
+
+def chrome_log() -> str:
+    """What the app's own Chrome says on its stdout and stderr."""
+    return os.path.join(DATA, "chrome.log")
 
 
 # ---- the Chrome: its own, over a pipe; or the user's, over a WebSocket ------------------------------------------
@@ -477,11 +493,9 @@ class PipeCdp(Cdp):
     def __init__(self, exe: str, profile: str, on_event: Callable, on_exit: Callable):
         super().__init__(on_event, on_exit)
         os.makedirs(profile, exist_ok=True)
-        log_dir = os.path.join(HOME, "logs", "dashboard")
-        os.makedirs(log_dir, exist_ok=True)
         r3, w3 = os.pipe()
         r4, w4 = os.pipe()
-        log = open(os.path.join(log_dir, "browser.log"), "ab")
+        log = open(chrome_log(), "ab")
         try:   # PLACE_PIPES hands Chrome the pipes as 3 and 4: they keep the numbers they have here otherwise
             self.ua = ua = ordinary_ua(exe)
             self.proc = subprocess.Popen([sys.executable, "-c", PLACE_PIPES, str(r3), str(w4), exe, *ARGS,
@@ -765,35 +779,13 @@ PAUSED = ("This Browser is paused while the ag app is closed: its pages live in 
 def app_marker() -> str:
     """The home's mark that its Browsers live in the ag app (frontend/desktop/DESIGN.md, "Which Browsers live in the app"): made
     when the app first connects; its Browsers are paused, not moved, while the app is closed."""
-    return os.path.join(HOME, "dashboard", "desktop-browsers")
-
-
-def app_token() -> str:
-    """What the ag app proves itself with when it connects (api/desktop.py): a secret in the home, readable by its user
-    alone, made on first use -- which no web page can read."""
-    path = os.path.join(HOME, "dashboard", "desktop-token")
-    try:
-        with open(path) as fh:
-            token = fh.read().strip()
-        if token:
-            return token
-    except OSError:
-        pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    token = secrets.token_urlsafe(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(token)
-    return token
+    return os.path.join(DATA, "desktop-browsers")
 
 
 def _chrome_env() -> Dict[str, str]:
-    """The dashboard's environment, less what ties it to a session it runs in (its harness's: PARENT_SESSION;
-    ag's)."""
-    env = dict(os.environ)
-    for k in (*PARENT_SESSION, "ANTHROPIC_BASE_URL", "AG_ACTOR", "AG_DASHBOARD"):
-        env.pop(k, None)
-    return env
+    """The environment the Chrome runs in: the app's own, which Galaxia starts it with less what would tie it to an
+    agent's session (the dashboard's apps/process.py, `environment`)."""
+    return dict(os.environ)
 
 
 _mode_seen: Dict[str, object] = {"at": None, "mode": "own"}
@@ -811,9 +803,9 @@ def video_on() -> bool:
 def mode() -> str:
     """Which Chrome the Browsers run in: "app", the ag app's native pages, once the app has connected to this home
     (`app_marker`); "mine", the user's own (the home's config.toml's `[dashboard] browser_profile = "mine"`: their
-    logins and history); else "own", the dashboard's, its profile the home's. The file read again only once it
+    logins and history); else "own", the app's own, its profile in the app's folder. The file read again only once it
     changed."""
-    path = os.path.join(HOME, "config.toml")
+    path = CONFIG
     try:
         at = (path, os.stat(path).st_mtime_ns)
     except OSError:
@@ -897,8 +889,7 @@ class Chrome:
                                                       "eventsEnabled": True})
         except BrowserError as exc:
             conn.stop()
-            raise BrowserError(f"Chrome did not start ({exc}): see {os.path.join(HOME, 'logs', 'dashboard', 'browser.log')}",
-                               409) from None
+            raise BrowserError(f"Chrome did not start ({exc}): see {chrome_log()}", 409) from None
         return conn
 
     def _mine(self) -> Cdp:
@@ -1199,7 +1190,7 @@ class Browser:
         self.quick_until = 0.0                           # the screen sent at QUICK_SCALE until then
         self.pressed_at: Optional[Tuple[float, float]] = None   # where the button went down, for a drag
         self.sharpen: Optional[threading.Timer] = None   # what sends it at full density again after
-        self.video = browser_video.Capture(lambda i: self.browsers.owner.__setitem__(i, self.key), HOME,
+        self.video = browser_video.Capture(lambda i: self.browsers.owner.__setitem__(i, self.key), DATA,
                                            self.chrome.later, lambda: self.chrome.later(self._video_changed))
         self.vseq = 0
         self.acting_until = 0.0
@@ -1719,7 +1710,7 @@ class Browser:
         meta = params.get("metadata") or {}
         with self.lock:
             self.seq += 1
-            self.frame = {"data": params.get("data", ""), "w": meta.get("deviceWidth"), "h": meta.get("deviceHeight"),
+            self.frame = {"data": _bytes(params.get("data")), "w": meta.get("deviceWidth"), "h": meta.get("deviceHeight"),
                           "seq": self.seq}
             viewers, frame = list(self.viewers), self.frame
         for v in viewers:
@@ -3193,8 +3184,16 @@ def _clip(cdp: "Cdp", tab: "Tab", x: float, y: float, w: float, h: float, scale:
     return {"x": x + px, "y": y + py, "width": w, "height": h, "scale": scale}
 
 
+def _bytes(data) -> bytes:
+    """What Chrome sends as base64 (a screencast's frame), as bytes: the page's stream carries them as they are."""
+    try:
+        return base64.b64decode(data or "", validate=True)
+    except (binascii.Error, ValueError, TypeError):
+        return b""
+
+
 def _save_png(data: str) -> str:
-    folder = os.path.join(HOME, "dashboard", "uploads")      # where the dashboard saves a pasted picture
+    folder = pictures_dir()
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, secrets.token_hex(16) + ".png")
     with open(path, "wb") as fh:

@@ -15,7 +15,7 @@ core.py does (module doc there):
     the desktop  app's link (`native.on_link`): the Chrome the Browsers' pages are in from then on (core's AppCdp)
     its panel    its requests, each a route (below)
 
-Everything it keeps is in its own folder (galaxia.data.folder(), `<home>/apps/browser/data`): its database (browser.db:
+Everything it keeps is in its own folder (galaxia.data.folder(), `<home>/galaxia/apps/browser/data`): its database (browser.db:
 each Browser's tabs, and the pages the Browsers went to, visited.py), its Chrome's profile, log and downloads, the files
 given pages, the picks' pictures. A home whose dashboard ran the Browser in its own process has those in
 <home>/dashboard/ and dashboard.db: taken over once, the first time (`_from_before`).

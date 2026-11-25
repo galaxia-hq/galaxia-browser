@@ -293,8 +293,8 @@ class ServedTest(HomeBase):
         self.assertEqual(self.inst.title, "site")
         self.assertEqual(self.d.app_get("browser", self.inst, "config"),
                          {"key": self.inst.id, "root": self.root, "gatherer": "g"})
-        pid = self.d.host.backend("browser").process.pid
-        self.assertNotEqual(pid, os.getpid())                                  # not the dashboard's own
+        pid = self.d.backend_pid("browser")
+        self.assertNotIn(pid, (None, os.getpid(), self.d.pid))                 # not the dashboard's own, nor the test's
 
     def test_only_its_own_panel_may_post_and_an_unknown_browser_is_not_found(self):
         ask = self.d.app_ask
@@ -306,7 +306,7 @@ class ServedTest(HomeBase):
         self.assertEqual(ask("browser", self.inst, "POST", "file", b"x" * 40_000_001)[0], 413)   # too large a body
 
     def test_the_address_bar_s_suggestions_for_every_browser(self):
-        data = self.d.host.data_folder("browser")
+        data = self.d.data_folder("browser")
         conn = sqlite3.connect(os.path.join(data, "browser.db"))       # the app's own database, where it keeps them
         conn.executescript(visited.SCHEMA)
         visited.visit(conn, "https://example.com/a", "A page")
@@ -342,11 +342,13 @@ class ServedTest(HomeBase):
         conn.commit()
         conn.close()
         self.d.close()
-        data = self.d.host.data_folder("browser")
+        data = self.d.data_folder("browser")
         os.remove(os.path.join(data, "browser.db"))           # the app's own: none yet, as in a home that had no app
         again = Dashboard(apps=[APP]).within(self)
-        i = again.host.adopt("browser", "g", KEY, self.root, "c1")
-        self.assertEqual((i.id, again.host.agents_of(i)), (KEY, ["c1"]))
+        again.adopt_actors([{"session_id": "c1", "gatherer": "g", "cwd": self.root,
+                             "role": json.dumps({"browser": KEY})}])            # as the dashboard adopts it as it starts
+        (i,) = [x for x in again.instances("g", "browser") if x.id == KEY]
+        self.assertEqual((i.id, again.agents_of(i)), (KEY, ["c1"]))
         self.assertEqual(again.app_get("browser", i, "config"), {"key": KEY, "root": self.root, "gatherer": "g"})
         conn = sqlite3.connect(os.path.join(data, "browser.db"))
         self.assertEqual(json.loads(conn.execute("SELECT tabs FROM browser WHERE key = ?", (KEY,)).fetchone()[0]),

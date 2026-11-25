@@ -348,7 +348,7 @@ class LinkRouteTest(HomeBase):
         os.makedirs(self.root)
         self.d = Dashboard(apps=[APP]).within(self)
         self.port = self.d.port
-        self.marker = os.path.join(self.d.host.data_folder("browser"), "desktop-browsers")
+        self.marker = os.path.join(self.d.data_folder("browser"), "desktop-browsers")
 
     def test_a_wrong_token_or_a_web_page_is_refused(self):
         wrong = Socket(self.port)

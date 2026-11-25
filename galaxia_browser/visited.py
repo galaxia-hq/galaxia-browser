@@ -1,4 +1,4 @@
-"""The pages the Browsers went to (ag_apps/browser/), for the address bar's suggestions: a Chrome with no window
+"""The pages the Browsers went to, for the address bar's suggestions: a Chrome with no window
 (the dashboard's own, headless; a native page of the desktop app's, which keeps no history at all) shows no address bar
 of its own, so nothing of its history comes up as the user types. The Browser keeps its own list instead, and the
 panel's address bar suggests from it (backend.py's `visited` route).

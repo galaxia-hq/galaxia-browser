@@ -46,8 +46,11 @@ test("what the agent did is said under the page and flashed on it; what it didn'
   // joined with one action done before (listed, not flashed); then a click, as it is done and once done; then, joined
   // again, a click refused
   let joins = 0;
-  await answer(page, "stream", (route) => {
+  let joinAgain = () => {};
+  const joinedAgain = new Promise<void>((go) => (joinAgain = go)); // the second join held until the first's end is seen
+  await answer(page, "stream", async (route) => {
     joins += 1;
+    if (joins > 1) await joinedAgain;
     const states =
       joins === 1
         ? [
@@ -71,6 +74,7 @@ test("what the agent did is said under the page and flashed on it; what it didn'
   // the click: said in the past tense, the element it was on flashed where it was, then fading
   await expect(line.locator(".tx")).toHaveText(DONE.text);
   await expect(line.locator(".tm")).toHaveText("2s ago");
+  joinAgain();
   // then the refusal, joined again: amber, the row whose check failed outlined, what the agent was told on hover
   await expect(line.locator(".tx")).toHaveText(REFUSED.text);
   await expect(feed).toHaveClass(/\bno\b/);

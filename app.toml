@@ -40,3 +40,4 @@ intent = "open-url"
 [capabilities]
 native_view = true
 reads = ["user_message"]
+context = true

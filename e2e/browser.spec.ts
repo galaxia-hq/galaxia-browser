@@ -5,7 +5,7 @@
 import type { Page } from "@playwright/test";
 import { appFrame, desktopApp, engine, expect, test } from "./galaxia/test";
 import { NOW } from "./galaxia/home";
-import { KEY, browserActors, events, openOwn, panel, screen } from "./browser-home";
+import { KEY, answer, browserActors, events, openOwn, panel, screen } from "./browser-home";
 
 const DELETE = [40, 60, 120, 30]; // where the agent's click was
 const ROW = [30, 50, 400, 50]; // the row whose check failed
@@ -46,7 +46,7 @@ test("what the agent did is said under the page and flashed on it; what it didn'
   // joined with one action done before (listed, not flashed); then a click, as it is done and once done; then, joined
   // again, a click refused
   let joins = 0;
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) => {
+  await answer(page, "stream", (route) => {
     joins += 1;
     const states =
       joins === 1
@@ -59,7 +59,7 @@ test("what the agent did is said under the page and flashed on it; what it didn'
     return route.fulfill(screen(events(states, frame, 1500)));
   });
   const asked: number[] = [];
-  await page.route(`**/api/w/*/${KEY}/where`, async (route) => {
+  await answer(page, "where", async (route) => {
     asked.push(route.request().postDataJSON().i);
     await route.fulfill({ json: { box: NOW_BOX } });
   });
@@ -108,7 +108,7 @@ test("the first action done is flashed: an outline drawn as the agent acts, then
   await browserActors(page);
   // the click under way, held there until the test lets it end
   let ended = false;
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) =>
+  await answer(page, "stream", (route) =>
     route.fulfill(
       screen(
         events(
@@ -135,7 +135,7 @@ test("the first action done is flashed: an outline drawn as the agent acts, then
 
 test("before the agent has acted the line says so, and does not open", async ({ page }) => {
   await browserActors(page);
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) => route.fulfill(screen(events([{ actions: [] }], ""))));
+  await answer(page, "stream", (route) => route.fulfill(screen(events([{ actions: [] }], ""))));
   await openOwn(page);
   const line = panel(page).locator(".bw-feed .line");
   await expect(line.locator(".tx")).toHaveText("No agent actions yet");
@@ -145,7 +145,7 @@ test("before the agent has acted the line says so, and does not open", async ({ 
 test("an action done while the view was away is listed when it comes back, not flashed", async ({ page }) => {
   await browserActors(page);
   let joins = 0;
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) => {
+  await answer(page, "stream", (route) => {
     joins += 1;
     const actions = joins === 1 ? [] : [act(4, 30, true, 'Clicked "Archive"', DELETE)];
     return route.fulfill(screen(events([{ actions }], "")));
@@ -162,16 +162,16 @@ test("an action shown coming: the agent's pointer moves to it, Next is said, and
 }) => {
   await browserActors(page);
   const coming = { label: 'Clicking "Delete"', box: DELETE, tool: "click" };
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) =>
+  await answer(page, "stream", (route) =>
     route.fulfill(screen(events([{ actions: [OLD] }, { actions: [OLD], next: coming, playing: true }], "", 60000))),
   );
   const stops: number[] = [],
     keys: string[] = [];
-  await page.route(`**/api/w/*/${KEY}/stop`, async (route) => {
+  await answer(page, "stop", async (route) => {
     stops.push(Date.now());
     await route.fulfill({ json: {} });
   });
-  await page.route(`**/api/w/*/${KEY}/input`, async (route) => {
+  await answer(page, "input", async (route) => {
     for (const e of route.request().postDataJSON().events || []) if (e.type === "key") keys.push(e.key);
     await route.fulfill({ json: {} });
   });
@@ -202,11 +202,11 @@ test("an action shown coming: the agent's pointer moves to it, Next is said, and
 
 test("stopped: the line says the agent waits for the user's message, and Esc is the page's again", async ({ page }) => {
   await browserActors(page);
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) =>
+  await answer(page, "stream", (route) =>
     route.fulfill(screen(events([{ actions: [DONE], halted: true }], "", 60000))),
   );
   const keys: string[] = [];
-  await page.route(`**/api/w/*/${KEY}/input`, async (route) => {
+  await answer(page, "input", async (route) => {
     for (const e of route.request().postDataJSON().events || []) if (e.type === "key") keys.push(e.key);
     await route.fulfill({ json: {} });
   });
@@ -224,11 +224,11 @@ test("the page says whether it shows the view: when it joins, and as its tab is 
   await browserActors(page);
   const joined: string[] = [],
     watched: { page: string; visible: boolean }[] = [];
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) => {
+  await answer(page, "stream", (route) => {
     joined.push(route.request().url());
     return route.fulfill(screen(events([{ actions: [] }], "", 60000)));
   });
-  await page.route(`**/api/w/*/${KEY}/watch`, async (route) => {
+  await answer(page, "watch", async (route) => {
     watched.push(route.request().postDataJSON());
     await route.fulfill({ json: {} });
   });
@@ -284,7 +284,7 @@ const CUES: { name: string; next: object; check: (page: Page) => Promise<void> }
 for (const c of CUES)
   test(`shown coming: ${c.name}`, async ({ page }) => {
     await browserActors(page);
-    await page.route(`**/api/w/*/${KEY}/stream*`, (route) =>
+    await answer(page, "stream", (route) =>
       route.fulfill(screen(events([{ actions: [OLD], next: c.next }], "", 60000))),
     );
     await openOwn(page);
@@ -295,7 +295,7 @@ for (const c of CUES)
 test("the agent looking at the page is said in the line, a moment, however quick", async ({ page }) => {
   await browserActors(page);
   let joins = 0;
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) => {
+  await answer(page, "stream", (route) => {
     joins += 1;
     const states =
       joins === 1
@@ -320,12 +320,13 @@ test("in the desktop app the page's own native page is placed over the panel's s
   const desktop = await desktopApp(page);
   await browserActors(page);
   const tab = { title: "Invoices", url: "https://example.com/invoices", loading: false, target: "T1" };
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) =>
+  await answer(page, "stream", (route) =>
     route.fulfill(screen(events([{ actions: [], tabs: [tab] }], "", 60000))),
   );
   const joined: string[] = [];
   page.on("request", (r) => {
-    if (r.url().includes(`/${KEY}/stream`)) joined.push(r.url());
+    const url = new URL(r.url());
+    if (url.pathname === "/api/stream" && url.searchParams.get("instance") === KEY) joined.push(r.url());
   });
   await openOwn(page);
   const stage = panel(page).locator(".bw-stage");
@@ -363,7 +364,7 @@ test("the address bar suggests pages opened before: Down to one puts it in the b
   page,
 }) => {
   await browserActors(page);
-  await page.route(`**/api/w/*/${KEY}/stream*`, (route) => route.fulfill(screen(events([{}], "", 60_000))));
+  await answer(page, "stream", (route) => route.fulfill(screen(events([{}], "", 60_000))));
   const PAGES = [
     { url: "https://github.com/", title: "GitHub" },
     { url: "https://github.com/acme/widgets/pulls", title: "Pull requests" },
@@ -372,7 +373,7 @@ test("the address bar suggests pages opened before: Down to one puts it in the b
   const asked: string[] = [],
     forgot: string[] = [],
     opened: string[] = [];
-  await page.route("**/api/visited*", async (route) => {
+  await answer(page, "visited", async (route) => {
     if (route.request().method() === "POST") {
       forgot.push(route.request().postDataJSON().forget);
       return route.fulfill({ json: {} });
@@ -380,7 +381,7 @@ test("the address bar suggests pages opened before: Down to one puts it in the b
     asked.push(new URL(route.request().url()).searchParams.get("q") || "");
     await route.fulfill({ json: { pages: PAGES.filter((p) => !forgot.includes(p.url)) } });
   });
-  await page.route(`**/api/w/*/${KEY}/nav`, async (route) => {
+  await answer(page, "nav", async (route) => {
     opened.push(route.request().postDataJSON().url);
     await route.fulfill({ json: { done: "" } });
   });

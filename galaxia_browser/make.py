@@ -1,14 +1,15 @@
 """Writes what the Browser's manifest names from its core, so the two never differ: tools.json (core.TOOLS, each
-answered by the backend) and instructions.md (core.instructions()). Run after changing either:
+answered by the backend) and instructions.md (core.instructions()), beside app.toml. Run after changing either, in the
+app's folder:
 
-    python make.py          (in the app's folder)
+    python -m galaxia_browser.make
 """
 import json
 import os
 
-import core
+from galaxia_browser import core
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the app's folder, where app.toml names them
 
 
 def tools() -> list:
@@ -17,10 +18,10 @@ def tools() -> list:
 
 
 def main() -> None:
-    with open(os.path.join(HERE, "tools.json"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(APP, "tools.json"), "w", encoding="utf-8") as fh:
         json.dump(tools(), fh, indent=1, ensure_ascii=False)
         fh.write("\n")
-    with open(os.path.join(HERE, "instructions.md"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(APP, "instructions.md"), "w", encoding="utf-8") as fh:
         fh.write(core.instructions().strip() + "\n")
 
 

@@ -3,8 +3,8 @@
 # comes, and is told what the user does there. In the desktop app its pages are native ones laid over the panel
 # (native_view: the desktop app's link, its native stream); in a browser tab, the app's own Chrome's screen, streamed
 # to the panel. One per Browser started, each with an agent of its own, who alone is given its tools and instructions
-# (tools.json and instructions.md: make.py writes them from core.py). Its backend is a process of its own (galaxia_app),
-# its headless Chrome a child of that process.
+# (tools.json and instructions.md: `python -m galaxia_browser.make` writes them from core.py). Its backend is a process
+# of its own -- a Python package, galaxia_browser/ (pyproject.toml) -- its headless Chrome a child of that process.
 name = "browser"
 label = "Browser"
 version = "1"
@@ -28,7 +28,7 @@ pattern = '^([\s\S]*?)\s*<browser_state>'
 otherwise = "A message with the browser's state"
 
 [backend]
-command = ["python", "-m", "galaxia_app.run", "backend:BrowserApp"]
+command = ["python", "-m", "galaxia_browser.backend"]
 
 [panel]
 entry = "panel/index.html"
@@ -36,6 +36,33 @@ entry = "panel/index.html"
 # a link clicked in the dashboard: opened in a Browser of its agent's task
 [[handles]]
 intent = "open-url"
+
+# which Chrome its Browsers run, whose, and whether its screen is sent as video: what the home's config.toml said
+# before ([dashboard] browser, browser_profile, browser_video), taken the first time
+[[settings]]
+name = "chrome"
+label = "Chrome"
+type = "path"
+default = ""
+from_config = "dashboard.browser"
+description = "The Chrome its Browsers run (Chrome, Chromium, Edge or Brave): its program's path. None given, the one installed."
+
+[[settings]]
+name = "profile"
+label = "Whose Chrome"
+type = "choice"
+choices = ["own", "mine"]
+default = "own"
+from_config = "dashboard.browser_profile"
+description = "own: a Chrome of the Browser's own, its logins apart from yours. mine: your own Chrome, running, with your logins and history (turn on its remote debugging at chrome://inspect/#remote-debugging, Chrome 144 or later)."
+
+[[settings]]
+name = "video"
+label = "Send the screen as video"
+type = "boolean"
+default = true
+from_config = "dashboard.browser_video"
+description = "Its own Chrome's screen sent to the panel as video (H.264) where the panel can play it; off, as pictures (JPEG)."
 
 [capabilities]
 native_view = true

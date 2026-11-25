@@ -11,7 +11,7 @@
 // pointer moved to it, "Next: ..." -- a moment before it is done, and Esc, or Stop, stops it.
 //
 // It reaches the rest through the panel kit's `galaxia` object (Galaxia.connect(): the theme, its agent, a link handed
-// to it, the native page) and its backend's routes on the app's own origin (`post`, `get`, `listen`).
+// to it, the native page), its backend's routes among them (galaxia.request: `post`, `get`; galaxia.stream: `listen`).
 (async function () {
   "use strict";
 
@@ -56,24 +56,11 @@
 
   // ---------------------------------------------------------------- Galaxia around it, and its backend
   const galaxia = await Galaxia.connect();
-  const BASE = `/api/w/${encodeURIComponent(galaxia.instance.group)}/${galaxia.instance.id}`;
-  // in the desktop app, its native pages: placing none there is refused anywhere else
-  const NATIVE = await galaxia.ui.nativePlace(null).then(() => true, () => false);
+  const NATIVE = galaxia.has("ui.native_place");          // in the desktop app: its native pages
   const PAGE = Math.random().toString(36).slice(2, 12);    // this panel, as its Browser knows it: whether it is seen
-  // its Browser's routes (`what`), or, `top`, the backend's own for every Browser (/api/<what>: logins)
-  async function post(what, body, top = false) {
-    const res = await fetch(`${top ? "/api" : BASE}/${what}`, { method: "POST", headers: { "Content-Type": "application/json" },
-                                                               body: JSON.stringify(body || {}) });
-    const got = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(got.error || `HTTP ${res.status}`);
-    return got;
-  }
-  async function get(what, top = false) {
-    const res = await fetch(`${top ? "/api" : BASE}/${what}`);
-    const got = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(got.error || `HTTP ${res.status}`);
-    return got;
-  }
+  // its backend's routes (backend.py): what it is asked, its JSON answer (a refusal: an Error, its message the backend's)
+  const post = (what, body) => galaxia.request(what, body || {});
+  const get = (what, query) => galaxia.request(what, null, { query });
   // a word of what went wrong, under the page a few seconds
   let sayTimer = 0;
   const sayEl = el("div", { class: "bw-say", role: "status", hidden: "" });
@@ -263,61 +250,19 @@
     if (b.picksSeen !== undefined && picks > b.picksSeen) toAgent();
     b.picksSeen = picks;
   }
-  // The Browser's stream: its state and screen, as its backend sends them (backend.py's SCREEN): one message after
-  // another, each its head's length (4 bytes), its head (JSON: `e` what it is), its bytes' length and its bytes -- a
-  // JPEG frame's, a video chunk's, as they are. Joined again `retry` ms after it ends (2 s, unless it said). While
-  // the panel is out of sight, it says so (`hidden`), as the dashboard's page did while its tab was.
+  // The Browser's stream: its state and screen, as its backend sends them (backend.py's `stream`), each a frame
+  // (galaxia.stream): its head (`e` what it is) and its bytes -- a JPEG frame's, a video chunk's, as they are. Joined
+  // again `retry` ms after it ends (2 s, unless it said). While the panel is out of sight, it says so (`hidden`), as the
+  // dashboard's page did while its tab was.
   function bwListen(b) {
     if (b.es) return;
     b.seenNow = seen();                                // what joining says: told again only once it changes
-    const q = new URLSearchParams({ page: PAGE,
-                                    ...(NATIVE ? { native: "1" } : typeof VideoDecoder === "function" ? { video: "1" } : {}),
-                                    ...(!b.seenNow ? { hidden: "1" } : {}) });
+    const q = { page: PAGE, ...(NATIVE ? { native: "1" } : typeof VideoDecoder === "function" ? { video: "1" } : {}),
+                ...(!b.seenNow ? { hidden: "1" } : {}) };
     // (b.es: the stream, joined or to be joined again -- the panel's word on being seen goes on meanwhile)
-    const es = b.es = { stop: new AbortController(), retry: 2000, ended: false };
-    const again = () => {
-      if (b.es !== es || es.ended) return;
-      es.ended = true;
-      setTimeout(() => { if (b.es === es) { b.es = null; bwListen(b); } }, es.retry);
-    };
-    fetch(`${BASE}/stream?${q}`, { signal: es.stop.signal, cache: "no-store" }).then(async (res) => {
-      if (!res.ok || !res.body) return again();
-      const reader = res.body.getReader();
-      let buf = new Uint8Array(0);
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done || b.es !== es) { if (!done) reader.cancel().catch(() => {}); break; }
-        buf = bwJoined(buf, value);
-        let at = 0;
-        for (;;) {
-          const m = bwMessage(buf, at);
-          if (!m) break;
-          at = m.end;
-          if (b.es === es) bwTake(b, es, m.head, m.data);
-        }
-        buf = buf.subarray(at);
-      }
-      again();
-    }).catch(again);
-  }
-  const bwDecoder = new TextDecoder();
-  function bwJoined(a, more) {
-    if (!a.length) return more;
-    const out = new Uint8Array(a.length + more.length);
-    out.set(a);
-    out.set(more, a.length);
-    return out;
-  }
-  // the message starting at `at` in `buf`, if all of it is there: {head, data, end}
-  function bwMessage(buf, at) {
-    if (buf.length < at + 4) return null;
-    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-    const hn = view.getUint32(at);
-    if (buf.length < at + 8 + hn) return null;
-    const dn = view.getUint32(at + 4 + hn);
-    if (buf.length < at + 8 + hn + dn) return null;
-    const head = JSON.parse(bwDecoder.decode(buf.subarray(at + 4, at + 4 + hn)));
-    return { head, data: buf.slice(at + 8 + hn, at + 8 + hn + dn), end: at + 8 + hn + dn };
+    const es = b.es = { stream: galaxia.stream("stream", q), retry: 2000 };
+    es.stream.on(({ head, data }) => { if (b.es === es) bwTake(b, es, head, data); });
+    es.stream.done.then(() => setTimeout(() => { if (b.es === es) { b.es = null; bwListen(b); } }, es.retry));
   }
   function bwTake(b, es, head, data) {
     if (head.e === "state") {
@@ -376,7 +321,7 @@
   function bwVideoLost(b) {
     try { if (b.dec && b.dec.state !== "closed") b.dec.close(); } catch (e) { /* gone already */ }
     b.dec = null; b.keyed = false;
-    if (b.es) { const es = b.es; b.es = null; es.stop.abort(); bwListen(b); }
+    if (b.es) { const es = b.es; b.es = null; es.stream.close(); bwListen(b); }
   }
   // The view's size, told: the page laid out to it (and the agent's screenshots at it).
   function bwResize(b) {
@@ -1238,7 +1183,7 @@
       const q = b.addr.value.trim(), n = ++asked;
       if (!q) return close();
       let got;
-      try { got = await get(`visited?q=${encodeURIComponent(q)}`, true); } catch { return; }
+      try { got = await get("visited", { q }); } catch { return; }
       if (n !== asked || document.activeElement !== b.addr) return;
       pages = got.pages || [];
       at = -1;
@@ -1251,7 +1196,7 @@
     function forget(i) {
       const p = pages[i];
       if (!p) return;
-      post("visited", { forget: p.url }, true).catch(bwSay(b));
+      post("visited", { forget: p.url }).catch(bwSay(b));
       const picked = at;
       pages.splice(i, 1);
       if (picked === i) {                              // the one picked: the next takes its place, in the box too
@@ -1396,7 +1341,7 @@
     };
     filter.addEventListener("input", draw);
     try {
-      sites = (await get("logins", true)).sites || [];
+      sites = (await get("logins")).sites || [];
     } catch (e) {
       note.textContent = e.message;
       note.classList.add("err");
@@ -1409,7 +1354,7 @@
     take.addEventListener("click", async () => {
       take.setAttribute("disabled", "");
       try {
-        const got = await post("logins", { sites: [...picked] }, true);
+        const got = await post("logins", { sites: [...picked] });
         const done = got.imported.map((i) => `${i.site} (${i.cookies} cookie${i.cookies === 1 ? "" : "s"})`).join(", ");
         const again = got.reloaded ? ` Reloaded ${got.reloaded} tab${got.reloaded === 1 ? "" : "s"}.` : "";
         note.textContent = `Imported: ${done}.${again}`;

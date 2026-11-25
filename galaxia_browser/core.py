@@ -1,12 +1,12 @@
 """The Browser app's core: a Chrome tab the user and an agent use together. The user sees the tab live in the app's panel
 and clicks, types and navigates in it; the agent -- an actor of the group attached to the Browser (started with it: the
 manifest's [agent]) -- uses it through the app's tools (browser_<tool>, as Galaxia gives an app's tools to its agents).
-It runs in the app's own process (backend.py), which hands it what it needs of Galaxia: its own folder (`DATA`), the
-home's config.toml (`CONFIG`), what it tells its agent (`Browsers.tell`), the desktop app's link (`Chrome.attach_app`).
+It runs in the app's own process (backend.py), which hands it what it needs of Galaxia: its own folder and its settings
+(`use`), what it tells its agent (`Browsers.tell`), the desktop app's link (`Chrome.attach_app`).
 What each piece is:
 
-    the Chrome            `Chrome`: ONE Chrome for every Browser the app serves, as the home's config.toml's
-                          `[dashboard] browser_profile` says (`mode`) --
+    the Chrome            `Chrome`: ONE Chrome for every Browser the app serves, as the app's setting `profile`
+                          says (`mode`) --
                           - "own" (the default): the app's own, headless -- a child of the app's process -- started on
                             first use and stopped once none was used for IDLE_STOP; spoken to over a pipe
                             (--remote-debugging-pipe, the Chrome DevTools Protocol), so it opens no port: nothing else
@@ -15,7 +15,7 @@ What each piece is:
                             headless Chrome's (`ordinary_ua`, `ua_metadata`): some sites refuse a headless one. Nor
                             does it say it is driven (navigator.webdriver false: AUTOMATION_HIDDEN): Google refuses a
                             sign-in in a Chrome that does ("This browser or app may not be secure"). Which Chrome:
-                            `[dashboard] browser`, else one installed (`executable`); none: no Browser is offered
+                            the setting `chrome`, else one installed (`executable`); none: no Browser is offered
                             (`available`)
                           - "mine": the user's own Chrome, running, its logins and history -- its remote debugging turned
                             on by them (chrome://inspect/#remote-debugging, Chrome 144+), reached by a WebSocket to the
@@ -86,16 +86,17 @@ import time
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import video as browser_video
-import visited
-from tlds import TLDS
+from galaxia_browser import video as browser_video
+from galaxia_browser import visited
+from galaxia_browser.tlds import TLDS
 
-DATA = ""                   # the app's own folder (backend.py: galaxia.data.folder()): its database, its Chrome's
-                            # profile and log, downloads, the files given pages, the picks' pictures, the capture
-                            # extension, the mark that the desktop app keeps its Browsers
-CONFIG = ""                 # the home's config.toml (backend.py), whose [dashboard] browser, browser_profile and
-                            # browser_video say which Chrome, whose, and whether as video
+DATA = ""                   # the app's own folder (`use`): its database, its Chrome's profile and log, downloads, the
+                            # files given pages, the picks' pictures, the capture extension, the mark that the desktop
+                            # app keeps its Browsers
+SETTINGS: Dict[str, Any] = {}   # the app's settings (`use`: app.toml's [[settings]], as the user set them) -- `chrome`,
+                                # the Chrome it runs; `profile`, whose ("own" or "mine"); `video`, whether as video
 TOOL_PREFIX = "browser_"    # the tools as agents are given them (the tool gateway's <app>_<tool>)
+NO_CHROME = "install Google Chrome (or Chromium), or name one in the Browser's settings (the Apps page)"
 TELL_AFTER = 2.0            # seconds after the user last did something in a Browser that it is told its agent
 KEY = re.compile(r"[0-9a-f]{16}")
 IDLE_STOP = 600.0           # seconds the Chrome runs on with no Browser used
@@ -196,6 +197,18 @@ def _result(text: str, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], **({"isError": True} if error else {})}
 
 
+def use(folder: Optional[str] = None, settings: Optional[Dict[str, Any]] = None) -> None:
+    """What the Browsers work with, as the backend gives it (backend.py): the app's own folder (galaxia.data.folder()),
+    where everything it keeps is (`DATA`); its settings (galaxia.settings.get(): {chrome, profile, video}), given again
+    each time the user changes them (`SETTINGS`), each read at its next use. Either one left out: as it was."""
+    global DATA
+    if folder is not None:
+        DATA = folder
+    if settings is not None:
+        SETTINGS.clear()
+        SETTINGS.update(settings)
+
+
 def db_path() -> str:
     """The app's database, in its folder ("": none set, as a unit test may leave it -- SQLite's own, thrown away)."""
     return os.path.join(DATA, "browser.db") if DATA else ""
@@ -218,20 +231,10 @@ def in_db(job: Callable[[sqlite3.Connection], Any]) -> Any:
         conn.close()
 
 
-def _config() -> dict:
-    try:
-        import tomllib
-        with open(CONFIG, "rb") as fh:
-            got = tomllib.load(fh).get("dashboard")
-    except (OSError, ValueError):
-        return {}
-    return got if isinstance(got, dict) else {}
-
-
 def executable() -> Optional[str]:
-    """The Chrome the Browsers run: the home's config.toml's `[dashboard] browser`, else Chrome, Chromium, Edge or Brave
-    where macOS installs them, else on the PATH. None: none here."""
-    named = _config().get("browser")
+    """The Chrome the Browsers run: the setting `chrome`, else Chrome, Chromium, Edge or Brave where macOS installs them,
+    else on the PATH. None: none here."""
+    named = SETTINGS.get("chrome")
     if isinstance(named, str) and named.strip():
         path = os.path.expanduser(named.strip())
         found = path if os.path.isfile(path) else shutil.which(path)
@@ -788,33 +791,22 @@ def _chrome_env() -> Dict[str, str]:
     return dict(os.environ)
 
 
-_mode_seen: Dict[str, object] = {"at": None, "mode": "own"}
-
-
 _NO_LOCK = contextlib.nullcontext()
 
 
 def video_on() -> bool:
-    """Whether a Browser in the dashboard's own Chrome is shown as video (video.py): the home's config.toml's
-    `[dashboard] browser_video`, true unless it says false."""
-    return _config().get("browser_video", True) is not False
+    """Whether a Browser in the dashboard's own Chrome is shown as video (video.py): the setting `video`, true unless
+    it says false."""
+    return SETTINGS.get("video", True) is not False
 
 
 def mode() -> str:
     """Which Chrome the Browsers run in: "app", the ag app's native pages, once the app has connected to this home
-    (`app_marker`); "mine", the user's own (the home's config.toml's `[dashboard] browser_profile = "mine"`: their
-    logins and history); else "own", the app's own, its profile in the app's folder. The file read again only once it
-    changed."""
-    path = CONFIG
-    try:
-        at = (path, os.stat(path).st_mtime_ns)
-    except OSError:
-        at = (path, None)
+    (`app_marker`); "mine", the user's own (the setting `profile` "mine": their logins and history); else "own", the
+    app's own, its profile in the app's folder."""
     if os.path.exists(app_marker()):
         return "app"
-    if _mode_seen["at"] != at:
-        _mode_seen.update(at=at, mode="mine" if _config().get("browser_profile") == "mine" else "own")
-    return str(_mode_seen["mode"])
+    return "mine" if SETTINGS.get("profile") == "mine" else "own"
 
 
 def devtools_port() -> Optional[Tuple[int, str]]:
@@ -877,8 +869,7 @@ class Chrome:
     def _own(self) -> Cdp:
         exe = executable()
         if exe is None:
-            raise BrowserError("no Chrome here: install Google Chrome (or Chromium), or name one in config.toml's "
-                               "[dashboard] browser", 409)
+            raise BrowserError(f"no Chrome here: {NO_CHROME}", 409)
         conn = PipeCdp(exe, profile_dir(), self._event, self._exited)
         try:
             if conn.ua:

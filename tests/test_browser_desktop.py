@@ -8,25 +8,21 @@ Run in the app's folder: python -m unittest discover -s tests."""
 import json
 import os
 import queue
+import secrets
 import socket
-import sys
 import threading
 import time
 import unittest
 from unittest import mock
 
-APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the app's folder: its modules, its app.toml
-sys.path.insert(0, APP)
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wsproto import ConnectionType, WSConnection
+from wsproto.events import AcceptConnection, CloseConnection, RejectConnection, Request, TextMessage
 
-from wsproto import ConnectionType, WSConnection  # noqa: E402
-from wsproto.events import AcceptConnection, CloseConnection, RejectConnection, Request, TextMessage  # noqa: E402
+from application_layer.testing import Dashboard, HomeBase
+from galaxia_browser import core as browser
+from test_browser import Home
 
-import secrets  # noqa: E402
-
-import core as browser  # noqa: E402
-from application_layer.testing import Dashboard, HomeBase  # noqa: E402
-from test_browser import Home  # noqa: E402
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the app's folder: its app.toml
 
 WINDOWLESS = ("Page.setInterceptFileChooserDialog", "WebAuthn.enable", "Emulation.setDeviceMetricsOverride")
 

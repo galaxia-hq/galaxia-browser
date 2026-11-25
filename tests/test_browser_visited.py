@@ -4,21 +4,17 @@ Browsers' Chrome's own history once -- and, against a real Chrome, every page a 
 opened it from the address bar, its title once it has one."""
 import os
 import sqlite3
-import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
 
-APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the app's folder: its modules, its app.toml
-sys.path.insert(0, APP)
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from galaxia_app.testing import FakeGalaxia
+from galaxia_browser import backend, visited
+from galaxia_browser import core as browser
+from test_browser import ChromeBase, Home
 
-import backend  # noqa: E402
-import core as browser  # noqa: E402
-import visited  # noqa: E402
-from galaxia_app.testing import FakeGalaxia  # noqa: E402
-from test_browser import ChromeBase, Home  # noqa: E402
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the app's folder: its app.toml
 
 DAY = 86400.0
 
@@ -164,7 +160,7 @@ class RouteTest(Home):
     backend (the fake Galaxia)."""
 
     def test_the_suggestions_asked_and_one_forgotten(self):
-        with FakeGalaxia(backend.BrowserApp, folder=APP, data=browser.DATA) as fake:
+        with FakeGalaxia(backend.setup, folder=APP, data=browser.DATA, home=self.home) as fake:
             browser.in_db(lambda c: visited.visit(c, "https://example.com/a", "A page"))
             got = fake.request(None, "GET", "visited", {"q": "exa"})
             self.assertEqual(got.status, 200)

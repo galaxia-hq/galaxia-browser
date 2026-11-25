@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import queue
+import secrets
 import socket
 import subprocess
 import sys
@@ -19,11 +20,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the app's folder: its modules
-
-import secrets  # noqa: E402
-
-import core as browser  # noqa: E402
+from galaxia_browser import core as browser
 
 #: A check that holds on any page: for the tests of other things than checks, which an acting tool needs (ExpectTest).
 HOLDS = [{"js": "document.documentElement !== null"}]
@@ -96,17 +93,16 @@ drop.addEventListener('drop', (e) => { e.preventDefault(); log('dropped=' + [...
 
 
 class Home(unittest.TestCase):
-    """A home of its own -- the app's folder in it (core.DATA), its config.toml (core.CONFIG) -- and a folder with a
-    page in it."""
+    """A home of its own -- the app's folder in it, its settings the defaults (core.use) -- and a folder with a page in
+    it."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.saved = browser.DATA, browser.CONFIG
+        saved = browser.DATA, dict(browser.SETTINGS)
+        self.addCleanup(browser.use, *saved)
         self.home = os.path.join(self.tmp.name, "home")
-        browser.DATA = os.path.join(self.home, "apps", "browser", "data")
-        browser.CONFIG = os.path.join(self.home, "config.toml")
-        self.addCleanup(lambda: setattr(browser, "DATA", self.saved[0]) or setattr(browser, "CONFIG", self.saved[1]))
+        browser.use(os.path.join(self.home, "apps", "browser", "data"), {})
         os.makedirs(browser.DATA)
         self.told_to = []                                 # what each Browser told its agent: (key, text)
         self.root = os.path.join(os.path.realpath(self.tmp.name), "site")
@@ -129,21 +125,21 @@ class Home(unittest.TestCase):
         b._tell()
         return "\n".join(t for k, t in self.told_to if k == b.key)
 
-    def config(self, text: str) -> None:
-        with open(browser.CONFIG, "w") as fh:
-            fh.write(text)
+    def settings(self, **values) -> None:
+        """The app's settings, as the user set them on the Apps page (its backend gives core each change)."""
+        browser.use(settings=values)
 
 
 class ExecutableTest(Home):
-    def test_the_config_names_the_chrome_else_one_installed_is_found(self):
+    def test_the_setting_names_the_chrome_else_one_installed_is_found(self):
         exe = self.write("chrome", "#!/bin/sh\n")
         os.chmod(exe, 0o755)
-        self.config(f'[dashboard]\nbrowser = "{exe}"\n')
+        self.settings(chrome=exe)
         self.assertEqual(browser.executable(), exe)
-        self.config('[dashboard]\nbrowser = "/no/such/chrome"\n')
+        self.settings(chrome="/no/such/chrome")
         self.assertIsNone(browser.executable())
         self.assertFalse(browser.available())
-        self.config("")
+        self.settings()
         with mock.patch.object(browser, "APPS", []), mock.patch.object(browser, "COMMANDS", []):
             self.assertIsNone(browser.executable())
 
@@ -257,9 +253,9 @@ class ShortcutKeyTest(unittest.TestCase):
 class MineTest(Home):
     """Which Chrome: the dashboard's own, or the user's ("mine"), found by the port its DevToolsActivePort names."""
 
-    def test_the_config_says_which(self):
+    def test_the_setting_says_which(self):
         self.assertEqual(browser.mode(), "own")
-        self.config('[dashboard]\nbrowser_profile = "mine"\n')
+        self.settings(profile="mine")
         self.assertEqual(browser.mode(), "mine")
         with mock.patch.object(browser, "executable", lambda: None):
             self.assertTrue(browser.available())          # the user's Chrome: none of the dashboard's needed
@@ -274,7 +270,7 @@ class MineTest(Home):
             self.assertEqual(browser.devtools_port(), (9222, "/devtools/browser/abc"))
 
     def test_with_its_debugging_off_the_user_is_told_how_to_turn_it_on(self):
-        self.config('[dashboard]\nbrowser_profile = "mine"\n')
+        self.settings(profile="mine")
         bs = self.browsers()
         self.addCleanup(bs.close)
         with mock.patch.dict(browser.USER_DIRS, {sys.platform: [os.path.join(self.tmp.name, "none")]}):
@@ -1765,7 +1761,7 @@ class UsersChromeTest(Home):
     def test_a_browser_in_the_user_s_chrome(self):
         self.text("navigate", url=os.path.join(self.root, "index.html"))
         self.assertEqual(type(self.bs.chrome.conn), browser.PipeCdp)    # the dashboard's own, by default
-        self.config('[dashboard]\nbrowser_profile = "mine"\n')
+        self.settings(profile="mine")
         self.assertIn("page: Shop checkout", self.text("snapshot"))     # the same page, opened again in the user's
         conn = self.bs.chrome.conn
         self.assertEqual(type(conn), browser.WsCdp)
@@ -1788,7 +1784,7 @@ class UsersChromeTest(Home):
         self.assertEqual(conn.alive, False)
 
     def test_a_tab_a_page_opens_from_a_hidden_tab_is_opened_by_the_dashboard(self):
-        self.config('[dashboard]\nbrowser_profile = "mine"\n')
+        self.settings(profile="mine")
         self.text("navigate", url=os.path.join(self.root, "index.html"))
         outline = self.text("snapshot")
         ref = lambda name: next(x for x in outline.splitlines() if f'link "{name}"' in x).split("[", 1)[1].split("]", 1)[0]
@@ -1877,7 +1873,7 @@ class ImportLoginsTest(Home):
         self.assertEqual(self.ours(again)["sid"]["value"], "secret-1")
 
     def test_with_the_user_s_chrome_used_already_there_is_nothing_to_import(self):
-        self.config('[dashboard]\nbrowser_profile = "mine"\n')
+        self.settings(profile="mine")
         bs = self.browsers()
         self.addCleanup(bs.close)
         with self.assertRaisesRegex(browser.BrowserError, "own Chrome"):

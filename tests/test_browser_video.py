@@ -1,20 +1,16 @@
 """A Browser's screen as video (video.py): what a page watching is sent -- every chunk from a key frame on, in order,
 as bytes; a new key frame once it falls behind -- how the capture learns the window's bars and falls back to the JPEG
 frames, and, where a Chrome is installed, the whole of it against a real one: the tab captured, H.264 at the view's
-size, a click's change as a small chunk, the video following the tab shown, and turned off by the config."""
+size, a click's change as a small chunk, the video following the tab shown, and turned off by its setting."""
 import json
 import os
 import secrets
-import sys
 import time
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the app's folder: its modules
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-import core as browser  # noqa: E402
-import video as browser_video  # noqa: E402
-from test_browser import Home, checked  # noqa: E402
+from galaxia_browser import core as browser
+from galaxia_browser import video as browser_video
+from test_browser import Home, checked
 
 
 def chunk(t: str, n: int = 0, **more) -> dict:
@@ -261,8 +257,8 @@ class VideoChromeTest(Home):
         self.addCleanup(self.b.leave, a)
         self.assertTrue(self.keys(self.watch(a, lambda g: bool(self.keys(g)))), self.b.video.why)
 
-    def test_the_config_turns_it_off(self):
-        self.config('[dashboard]\nbrowser_video = false\n')
+    def test_its_setting_turns_it_off(self):
+        self.settings(video=False)
         self.b.live()
         v = self.b.join(video=True)
         self.addCleanup(self.b.leave, v)

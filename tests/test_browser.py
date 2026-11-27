@@ -513,6 +513,13 @@ class ChromeBase(Home):
             time.sleep(0.05)
         return check()
 
+    def chores_done(self) -> None:
+        """What the Browser's Chrome was given to do later so far (`later`: what the user's input noted, a tab taken
+        in), done: its chores run one at a time, in order, so a chore given now runs after them."""
+        done = threading.Event()
+        self.b.chrome.later(done.set)
+        self.assertTrue(done.wait(30), "Chrome's chores not done")
+
     def js(self, expression: str):
         """`expression`'s value in the shown page, run as the page's own script would be: no tool, so no check."""
         tab = self.b.tab()
@@ -676,7 +683,7 @@ class ChromeTest(ChromeBase):
                       {"type": "key", "down": False, "key": "Backspace", "code": "Backspace", "keyCode": 8},
                       {"type": "text", "text": "!"}])
         self.assertEqual(self.text("evaluate", expression="email.value"), "me@x.or!")
-        time.sleep(0.5)
+        self.chores_done()                                                  # (what it noted of them)
         message = self.told(self.b)
         self.assertIn('typed into textbox "Email"', message)
         self.assertIn('clicked textbox "Email"', message)
@@ -691,7 +698,8 @@ class ChromeTest(ChromeBase):
         self.assertIn("Opened a new tab", self.text("tabs", action="new"))
         self.text("tabs", action="close", index=2)
         self.assertIn("It opened a new tab", self.text("click", ref=self.ref(outline, 'link "New tab')))
-        self.assertIn("2 (shown): Second page", self.text("tabs"))
+        listed = lambda: self.text("tabs")                                  # noqa: E731
+        self.assertTrue(self.until(lambda: "2 (shown): Second page" in listed()), listed())   # (its page's title, loaded)
         self.assertIn('"Second page"', self.text("click", ref=self.ref(outline, 'link "Next page')))
         self.assertIn("is gone", self.call("click", ref=email)["content"][0]["text"])
 

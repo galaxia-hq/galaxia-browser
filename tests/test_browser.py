@@ -707,6 +707,29 @@ class ChromeTest(ChromeBase):
         self.assertEqual((seen["frame"]["w"], seen["frame"]["h"]), (640, 480))
         self.assertTrue(seen["frame"]["data"].startswith(b"\xff\xd8"))   # a JPEG, as bytes (the stream carries them so)
 
+    def test_a_tab_the_agent_s_click_opened_is_told_it_however_late_chrome_s_chores(self):
+        """A click that opens a tab waits for it among the Browser's tabs (`asked`), which a chore of Chrome's takes it
+        into: held here, as a busy machine holds them, past the time the page's ask is waited on (OPENED_WAIT)."""
+        self.text("navigate", url=os.path.join(self.root, "index.html"))
+        outline = self.text("snapshot")
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.b.chrome.later(go.wait)                                       # Chrome's chores held
+        got: dict = {}
+        clicking = threading.Thread(target=lambda: got.update(r=self.call("click", ref=self.ref(outline, 'link "New tab'))))
+        clicking.start()
+        # the page's ask seen through (`_asked_for`): Chrome opened the tab, the dashboard opens none instead
+        asks: list = []
+        self.assertTrue(self.until(lambda: asks.extend(t for t in threading.enumerate() if t.name == "ag-browser-open")
+                                   or asks), "no tab asked for")
+        asks[0].join(10)
+        self.assertEqual(self.b.asked, 1)                                  # not among its tabs yet: still waited for
+        go.set()
+        clicking.join(30)
+        self.assertIn("It opened a new tab (2), shown now", got["r"]["content"][0]["text"])
+        self.assertEqual([t.agent for t in self.b.tabs], [False, True])    # the agent's: its click opened it
+        self.assertNotIn("a new tab opened", self.told(self.b))            # (not told it as the user's)
+
     def test_a_site_is_told_it_is_ordinary_chrome_not_driven(self):
         """Some sites refuse headless Chrome by its user agent (Figma's CloudFront: a 403 "Request blocked"), Google's
         sign-in a Chrome that says it is driven: pages, their workers and requests see ordinary Chrome's user agent, its

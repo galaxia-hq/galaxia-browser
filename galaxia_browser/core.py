@@ -1177,7 +1177,8 @@ class Browser:
         self.closed: List[dict] = []                     # tabs closed, to reopen: {url, title, index}, latest last
         self.address_asked = 0                           # times the view's address bar was asked for (`ask_address`)
         self.popup_asked = 0.0                           # when a page last asked for a popup window (`popup_window`)
-        self.asked = 0                                   # of those, not yet opened (by Chrome or the dashboard)
+        self.asked = 0                                   # tabs its pages asked for not yet among its tabs: Chrome's
+                                                         # not yet taken in (`adopt`), or not yet opened by the dashboard
         self.quick_until = 0.0                           # the screen sent at QUICK_SCALE until then
         self.pressed_at: Optional[Tuple[float, float]] = None   # where the button went down, for a drag
         self.sharpen: Optional[threading.Timer] = None   # what sends it at full density again after
@@ -1466,7 +1467,9 @@ class Browser:
 
     def adopt(self, info: dict, select: bool) -> None:
         """A tab Chrome opened for this Browser -- a window its page opened (shown), or a link a click opened in a
-        new tab (Cmd+click, a middle click: kept behind, as Chrome keeps it) -- one of its tabs."""
+        new tab (Cmd+click, a middle click: kept behind, as Chrome keeps it) -- one of its tabs. One its page asked for
+        is counted off (`asked`) once it is among them, not before: an action that opened it (`_after`) waits for it
+        so, however long Chrome's chores take."""
         with self.lock:                                  # what was asked for, opened by Chrome
             mine = next((e for e in self.pending if e["url"] == info.get("url")), self.pending[0] if self.pending else None)
             if mine is not None:
@@ -1489,6 +1492,10 @@ class Browser:
                 self._save()
             except BrowserError:
                 pass
+            finally:
+                if mine is not None:
+                    with self.lock:
+                        self.asked -= 1
         self.chrome.later(adopt)
 
     def _look(self, tab: Tab, icon: bool = True) -> None:
@@ -2213,11 +2220,13 @@ class Browser:
             self.asked += 1
 
         def unless_opened():
+            ours = True                                  # whether it is this one's to count off as opened
             try:
                 time.sleep(OPENED_WAIT if self.chrome.which() != "app" else APP_OPENED_WAIT)
                 with self.lock:
                     if not any(e is asked for e in self.pending):
-                        return                           # Chrome opened it: adopted
+                        ours = False                     # Chrome opened it: adopted, counted off once among the tabs
+                        return
                     self.pending.remove(asked)
                 cdp = self.chrome.cdp()
                 self._open(cdp, url, select=not asked["behind"])
@@ -2229,8 +2238,9 @@ class Browser:
             except BrowserError:
                 pass
             finally:
-                with self.lock:
-                    self.asked -= 1
+                if ours:
+                    with self.lock:
+                        self.asked -= 1
         threading.Thread(target=unless_opened, name="ag-browser-open", daemon=True).start()
 
     def _note_click(self, tab: Tab, x: float, y: float) -> None:

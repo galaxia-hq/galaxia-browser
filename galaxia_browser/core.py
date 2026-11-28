@@ -134,7 +134,7 @@ CONSOLE_KEEP = 200          # the console messages kept per tab
 CLOSED_KEEP = 25            # tabs closed, kept to reopen (Cmd+Shift+T), latest last
 ICON_MAX = 8000             # characters of a tab's icon's address kept (a data: one can be long), else none
 UI_WORLD = "ag-ui"          # the world UI_JS runs in, in each of a tab's pages: of its own, apart from the page's
-UI_BINDING = "__agUISay"    # how it tells the platform (Runtime.addBinding, in that world only)
+UI_BINDING = "__galaxiaUISay"    # how it tells the platform (Runtime.addBinding, in that world only)
 UPLOAD_KEEP = 86400.0       # seconds a file the user gave a page is kept (the page reads it when it sends it, later)
 MAX_UPLOAD = 22_000_000     # the largest file the user gives a page through the view (sent as base64, in JSON)
 DOWNLOADS_SHOWN = 5         # the downloads done the view is told of, the latest
@@ -1875,7 +1875,7 @@ class Browser:
             if value is None:
                 raise BrowserError("a value, please")
             what, said = str(value)[:100], f"set {p['type']} field{name} to {str(value)[:100]}"
-        got = self.live().call("Runtime.evaluate", {"expression": f"__agUI.choose({json.dumps(what)})",
+        got = self.live().call("Runtime.evaluate", {"expression": f"__galaxiaUI.choose({json.dumps(what)})",
                                                     "contextId": p["ctx"], "returnByValue": True}, tab.session)
         if not (got.get("result") or {}).get("value"):
             raise BrowserError("that field is gone from the page", 409)
@@ -1893,7 +1893,7 @@ class Browser:
         if tab.ui_ctx is None:
             raise BrowserError("the page is not ready yet", 409)
         args = ", ".join(json.dumps(a) for a in (str(q)[:500], bool(back), bool(again)))
-        got = cdp.call("Runtime.evaluate", {"expression": f"__agUI.find({args})", "contextId": tab.ui_ctx,
+        got = cdp.call("Runtime.evaluate", {"expression": f"__galaxiaUI.find({args})", "contextId": tab.ui_ctx,
                                             "returnByValue": True}, tab.session)
         v = (got.get("result") or {}).get("value")
         v = v if isinstance(v, dict) else {}
@@ -3278,8 +3278,8 @@ HIGHLIGHT = {"showInfo": True, "showAccessibilityInfo": True, "contentColor": {"
 # found (`find`).
 # Places are the page's (a frame's own offset added, where it can be: else none, the view using the pointer's).
 UI_JS = r"""(() => {
-  if (globalThis.__agUI) return;
-  const say = (m) => { try { globalThis.__agUISay(JSON.stringify(m)); } catch (e) { /* not bound (yet) */ } };
+  if (globalThis.__galaxiaUI) return;
+  const say = (m) => { try { globalThis.__galaxiaUISay(JSON.stringify(m)); } catch (e) { /* not bound (yet) */ } };
   const offset = () => {
     let x = 0, y = 0, w = window;
     try {
@@ -3456,7 +3456,7 @@ UI_JS = r"""(() => {
     setTimeout(() => { if (!e.defaultPrevented) say({ k: 'find' }); }, 0);
   }, true);
 
-  globalThis.__agUI = {
+  globalThis.__galaxiaUI = {
     choose(v) {                                    // what the user chose in the platform's list or picker
       const el = open;
       if (!el || !el.isConnected) return false;
@@ -3797,7 +3797,7 @@ def instructions() -> str:
     """What its agent is told (app.toml's instructions_file: instructions.md, written by make.py)."""
     return (
         "# Browser\n\n"
-        "You are the agent of a Browser in the ag dashboard: a Chrome tab you share with the user. They see the page "
+        "You are the agent of a Browser in Galaxia: a Chrome tab you share with the user. They see the page "
         "live in the platform and can click, type and navigate in it themselves, at any time -- also while you work. "
         f"For this browser use its tools, named {TOOL_PREFIX}<tool> ({TOOL_PREFIX}snapshot, {TOOL_PREFIX}click, "
         f"{TOOL_PREFIX}type, {TOOL_PREFIX}navigate, {TOOL_PREFIX}screenshot, ...; below each is called by its own name), "

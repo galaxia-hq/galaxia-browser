@@ -9,16 +9,14 @@ core.py does (module doc there):
                  one's messages from the user followed (`events.on`, from its latest when it is first seen): the next
                  one puts away what the user picked and lifts a stop (`Browser.sent`) -- looked for before a tool runs
                  too, so the call that answers it never finds the stop still there
-    settings     which Chrome, whose, and whether as video (app.toml's [[settings]]: chrome, profile, video -- a home's
-                 config.toml's [dashboard] browser, browser_profile and browser_video taken the first time), given core
-                 at the start and as the user changes them (`core.use`)
+    settings     which Chrome, whose, and whether as video (app.toml's [[settings]]: chrome, profile, video), given
+                 core at the start and as the user changes them (`core.use`)
     the desktop  app's link (`native.on_link`): the Chrome the Browsers' pages are in from then on (core's AppCdp)
     its panel    its requests, each a route (below)
 
 Everything it keeps is in its own folder (galaxia.data.folder(), `<home>/apps/browser/data`): its database (browser.db:
 each Browser's tabs, and the pages the Browsers went to, visited.py), its Chrome's profile, log and downloads, the files
-given pages, the picks' pictures. A home whose dashboard ran the Browser in its own process has those in
-<home>/dashboard/ and dashboard.db: taken over once, the first time (`_from_before`).
+given pages, the picks' pictures; the pages in its Chrome's own history added once to the address bar's (`_seed`).
 
 Its panel's requests (its galaxia.request and galaxia.stream):
 
@@ -42,7 +40,6 @@ What core refuses (a BrowserError) and a value a request can't take are answered
 "message"}, with the BrowserError's status."""
 
 import os
-import shutil
 import sqlite3
 import threading
 from typing import Any, Dict, Iterator, Optional, Tuple
@@ -53,14 +50,13 @@ from galaxia_browser import core, visited
 
 SCREEN_WAIT = 15.0              # seconds the stream waits for something to send before it looks again
 KINDS = {404: "not_found", 409: "refused"}   # a BrowserError's status -> the kind of refusal its panel is told
-IMPORTED = "imported:dashboard.db"
 SEEDED = "seeded:chrome history"
 
 
 def setup(galaxia) -> "core.Browsers":
     """The Browser's handlers, registered on `galaxia` -> its Browsers (which the program closes as it ends)."""
     core.use(galaxia.data.folder(), galaxia.settings.get())
-    _from_before(galaxia.data.home())
+    _seed(core.profile_dir())
     lock = threading.Lock()
     heres: Dict[str, Any] = {}                       # each Browser in use: its instance, bound (galaxia.at)
     looked: set = set()                              # ... those whose agents attached were looked at in this process
@@ -436,58 +432,7 @@ class Screen:
         self.b.leave(self.viewer)
 
 
-# ---- what a home had before the Browser ran in a process of its own
-
-
-def _from_before(home: str) -> None:
-    """What the dashboard kept of its Browsers before the Browser kept it itself (core.DATA): its Chrome's profile (the
-    logins made in it) and the desktop app's mark, copied here -- never moved: an older dashboard on the same home goes
-    on using its own, and a Chrome of its may hold the profile open -- leaving out Chrome's locks (Singleton*: a copy
-    that kept them would name that other Chrome as the profile's owner); the Browsers' tabs (dashboard.db's `browser`)
-    copied (`_import`); and the pages in the Chrome's history added to the address bar's (`_seed`). Each once: what is
-    here already stays."""
-    old = os.path.join(home, "dashboard")
-    for was, now in ((os.path.join(old, "browser"), core.profile_dir()),
-                     (os.path.join(old, "desktop-browsers"), core.app_marker())):
-        if os.path.lexists(was) and not os.path.lexists(now):
-            part = now + ".copying"                      # whole or not at all: a copy cut off is started again
-            try:
-                os.makedirs(os.path.dirname(now), exist_ok=True)
-                shutil.rmtree(part, ignore_errors=True)
-                if os.path.isdir(was):
-                    shutil.copytree(was, part, symlinks=True, ignore=shutil.ignore_patterns("Singleton*"))
-                else:
-                    shutil.copy2(was, part)
-                os.replace(part, now)
-            except OSError:
-                shutil.rmtree(part, ignore_errors=True)  # (left there: tried again next time)
-    _import(os.path.join(home, "dashboard.db"))
-    _seed(core.profile_dir())
-
-
-def _import(old: str) -> None:
-    """The Browsers the dashboard kept before it was an app (dashboard.db's `browser`: their tabs), copied into the
-    app's own database once: what is here already wins."""
-    conn = core._db()
-    try:
-        conn.execute("CREATE TABLE IF NOT EXISTS kept (name TEXT PRIMARY KEY)")
-        if conn.execute("SELECT 1 FROM kept WHERE name = ?", (IMPORTED,)).fetchone():
-            return
-        if os.path.isfile(old):
-            src = sqlite3.connect(f"file:{old}?mode=ro", uri=True, timeout=8)
-            try:
-                if src.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'browser'").fetchone():
-                    cols = [r[1] for r in src.execute("PRAGMA table_info(browser)")]
-                    want = [c for c in ("key", "gatherer", "root", "session_id", "created_at", "tabs", "active", "named")
-                            if c in cols]
-                    for row in src.execute(f"SELECT {', '.join(want)} FROM browser"):
-                        conn.execute(f"INSERT OR IGNORE INTO browser ({', '.join(want)}) VALUES "
-                                     f"({', '.join('?' for _ in want)})", row)
-            finally:
-                src.close()
-        conn.execute("INSERT OR IGNORE INTO kept (name) VALUES (?)", (IMPORTED,))
-    finally:
-        conn.close()
+# ---- the address bar's pages, from its Chrome's own history
 
 
 def _seed(profile: str) -> None:

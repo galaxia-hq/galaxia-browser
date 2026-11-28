@@ -37,14 +37,12 @@ entry = "panel/index.html"
 [[handles]]
 intent = "open-url"
 
-# which Chrome its Browsers run, whose, and whether its screen is sent as video: what the home's config.toml said
-# before ([dashboard] browser, browser_profile, browser_video), taken the first time
+# which Chrome its Browsers run, whose, and whether its screen is sent as video
 [[settings]]
 name = "chrome"
 label = "Chrome"
 type = "path"
 default = ""
-from_config = "dashboard.browser"
 description = "The Chrome its Browsers run (Chrome, Chromium, Edge or Brave): its program's path. None given, the one installed."
 
 [[settings]]
@@ -53,7 +51,6 @@ label = "Whose Chrome"
 type = "choice"
 choices = ["own", "mine"]
 default = "own"
-from_config = "dashboard.browser_profile"
 description = "own: a Chrome of the Browser's own, its logins apart from yours. mine: your own Chrome, running, with your logins and history (turn on its remote debugging at chrome://inspect/#remote-debugging, Chrome 144 or later)."
 
 [[settings]]
@@ -61,7 +58,6 @@ name = "video"
 label = "Send the screen as video"
 type = "boolean"
 default = true
-from_config = "dashboard.browser_video"
 description = "Its own Chrome's screen sent to the panel as video (H.264) where the panel can play it; off, as pictures (JPEG)."
 
 [capabilities]

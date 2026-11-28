@@ -77,9 +77,7 @@ class AppTest(Faked):
         self.assertTrue(all(t.handled_by == "backend" for t in m.tools))
         self.assertEqual(m.instructions.strip(), core.instructions().strip())            # instructions.md: core's
         self.assertEqual([(s.name, s.type, s.default, s.from_config) for s in m.settings],
-                         [("chrome", "path", "", "dashboard.browser"),                  # config.toml's, before
-                          ("profile", "choice", "own", "dashboard.browser_profile"),
-                          ("video", "boolean", True, "dashboard.browser_video")])
+                         [("chrome", "path", "", ""), ("profile", "choice", "own", ""), ("video", "boolean", True, "")])
 
     def test_an_instance_is_a_browser_on_its_folder_its_things_in_the_app_s_folder(self):
         fake, bs = self.fake()
@@ -165,42 +163,6 @@ class AppTest(Faked):
             self.message(fake, "c1", "go on")
             fake.tool(i, "snapshot", {}, caller="c1")
         self.assertEqual(halted, [True, False])
-
-    def test_a_home_s_browsers_from_before_are_taken_over_once(self):
-        """The dashboard kept its Browsers before the Browser kept them itself: their tabs in dashboard.db, its
-        Chrome's profile (the logins made in it) and the desktop app's mark in <home>/dashboard/ -- taken over once,
-        the first time the app starts; an instance adopted with the key it had finds its tabs."""
-        os.makedirs(os.path.join(self.home, "dashboard", "browser", "Default"))
-        with open(os.path.join(self.home, "dashboard", "browser", "Default", "Cookies"), "w") as fh:
-            fh.write("logins")
-        os.symlink("otherhost-12345", os.path.join(self.home, "dashboard", "browser", "SingletonLock"))   # its Chrome's
-        open(os.path.join(self.home, "dashboard", "desktop-browsers"), "w").close()
-        old = os.path.join(self.home, "dashboard.db")
-        conn = sqlite3.connect(old)
-        conn.execute(core.SCHEMA)
-        conn.execute("INSERT INTO browser (key, gatherer, root, session_id, created_at, tabs, active) VALUES "
-                     "(?, 'g', ?, 'c1', 0, ?, 0)", (KEY, self.root, json.dumps([{"url": "https://example.com/", "title": "Ex"}])))
-        conn.commit()
-        conn.close()
-        fake, bs = self.fake()
-        with open(os.path.join(core.profile_dir(), "Default", "Cookies")) as fh:
-            self.assertEqual(fh.read(), "logins")                              # copied into the app's folder
-        self.assertTrue(os.path.exists(os.path.join(self.home, "dashboard", "browser", "Default", "Cookies")))  # kept
-        self.assertFalse(os.path.lexists(os.path.join(core.profile_dir(), "SingletonLock")))   # not the other's lock
-        self.assertFalse(os.path.lexists(core.profile_dir() + ".copying"))
-        self.assertEqual(core.app_marker(), os.path.join(self.data, "desktop-browsers"))
-        self.assertTrue(os.path.exists(core.app_marker()))
-        i = fake.dashboard.open(self.root, {"adopted": True}, gatherer="g", instance_id=KEY)
-        self.assertEqual(i.id, KEY)
-        self.assertEqual(bs.get(KEY).saved, [{"url": "https://example.com/", "title": "Ex"}])
-        fake.close()
-        conn = sqlite3.connect(old)                            # changed there since: not copied again
-        conn.execute("UPDATE browser SET tabs = '[]'")
-        conn.commit()
-        conn.close()
-        core.in_db(lambda c: c.execute("DELETE FROM browser"))
-        self.fake()
-        self.assertEqual(core.in_db(lambda c: c.execute("SELECT COUNT(*) FROM browser").fetchone()[0]), 0)
 
 
 class RequestTest(Faked):
@@ -333,27 +295,14 @@ class ServedTest(HomeBase):
         self.assertEqual(head["s"]["chrome"], "own")
         conn.close()
 
-    def test_an_older_browser_s_actor_is_adopted_and_its_tabs_copied_once(self):
-        old = os.path.join(self.home, "dashboard.db")
-        conn = sqlite3.connect(old)
-        conn.execute(core.SCHEMA)
-        conn.execute("INSERT INTO browser (key, gatherer, root, session_id, created_at, tabs, active) VALUES "
-                     "(?, 'g', ?, 'c1', 0, ?, 0)", (KEY, self.root, json.dumps([{"url": "https://example.com/", "title": "Ex"}])))
-        conn.commit()
-        conn.close()
+    def test_an_older_browser_s_actor_is_adopted(self):
         self.d.close()
-        data = self.d.data_folder("browser")
-        os.remove(os.path.join(data, "browser.db"))           # the app's own: none yet, as in a home that had no app
         again = Dashboard(apps=[APP]).within(self)
         again.adopt_actors([{"session_id": "c1", "gatherer": "g", "cwd": self.root,
                              "role": json.dumps({"browser": KEY})}])            # as the dashboard adopts it as it starts
         (i,) = [x for x in again.instances("g", "browser") if x.id == KEY]
         self.assertEqual((i.id, again.agents_of(i)), (KEY, ["c1"]))
         self.assertEqual(again.app_get("browser", i, "config"), {"key": KEY, "root": self.root, "gatherer": "g"})
-        conn = sqlite3.connect(os.path.join(data, "browser.db"))
-        self.assertEqual(json.loads(conn.execute("SELECT tabs FROM browser WHERE key = ?", (KEY,)).fetchone()[0]),
-                         [{"url": "https://example.com/", "title": "Ex"}])
-        conn.close()
 
 
 if __name__ == "__main__":

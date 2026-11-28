@@ -21,14 +21,14 @@ What each piece is:
                             on by them (chrome://inspect/#remote-debugging, Chrome 144+), reached by a WebSocket to the
                             port its DevToolsActivePort names (`devtools_port`), once they click Allow in it; one
                             connection kept (each new one asks again). Each tab is hidden from their tab strip (else in a
-                            minimized window of its own), closed when the dashboard stops; their downloads and windows
+                            minimized window of its own), closed when the platform stops; their downloads and windows
                             are left as they are
     each Browser          an instance of the app: its KEY the instance's id, its folder the instance's (`Browsers.keep`);
                           its own tabs, opened in the Chrome when it is used and again after the Chrome stopped (their
-                          pages kept in the app's database, `browser`); their pages shown in the dashboard's theme, light
+                          pages kept in the app's database, `browser`); their pages shown in the platform's theme, light
                           or dark (`Browsers.set_scheme`)
     what the user sees    `Browser.join`: while a page shows the Browser's view, the tab's screen, as it changes, to the
-                          panel's stream (backend.py's `stream`) -- in the dashboard's own Chrome as video (H.264,
+                          panel's stream (backend.py's `stream`) -- in the platform's own Chrome as video (H.264,
                           `Capture`: video.py) to a page that can decode it, else as the JPEG frames of Chrome's
                           screencast (also until the video comes, and if it fails: `_recast`) -- and its state -- tabs,
                           what the user picked, what the agent does now and did lately, done or not and why (`show`), a
@@ -38,7 +38,7 @@ What each piece is:
                           through Chrome's clipboard to and from the user's (`copy`); `navigate`;
                           noted (`log`) as the agent is to hear it: "clicked button "Pay"", "typed into textbox "Email""
                           -- never what was typed
-    what Chrome shows     a Chrome with no window draws nothing of its own: UI_JS, a script of the dashboard's in each
+    what Chrome shows     a Chrome with no window draws nothing of its own: UI_JS, a script of the platform's in each
     itself                of the tab's pages, in a world of its own (the page neither sees nor changes it), tells it
                           (`_ui`) what Chrome would show -- the pointer's shape, a tooltip, a drop-down's list or a
                           date or color picker (whose opening it stops: they open unseen, if at all), the right-click
@@ -105,7 +105,7 @@ NAV_WAIT = 20.0             # the most the agent's navigation waits for its site
 SEARCH = "https://www.google.com/search?q="   # where words typed in the address bar are searched for
 TYPED_WAIT = 30.0           # seconds within which a page opened in a tab is the one the user typed in its address bar
 LOAD_WAIT = 15.0            # the most an action waits for the page it started loading
-SCHEMES = ("light", "dark")   # the dashboard's theme as shown, its Browsers' pages' prefers-color-scheme
+SCHEMES = ("light", "dark")   # the platform's theme as shown, its Browsers' pages' prefers-color-scheme
 SETTLE = 0.25               # seconds after an action before what it did is looked at
 ACTING_KEEP = 1.2           # seconds after the agent's action a change of the page is still taken as its doing
 SHOWN_KEEP = 10             # the agent's latest actions the view lists, as the user is told them (`Browser.shown`)
@@ -118,7 +118,7 @@ EXPECT_WAIT = 2.0           # the most seconds a check's calls to Chrome are wai
 SINCE_TOLD = 6              # the most of what the user did lately told the agent with an action
 OPENED_BY_CLICK = 3.0       # seconds after a click in a Browser a tab that names no opener is taken as one it opened
 APP_OPENED_WAIT = 3.0       # the same in the ag app, which opens each itself (its opener kept): only if it never says
-OPENED_WAIT = 0.6           # seconds a tab a page opens is waited for, before the dashboard opens it itself: a tab
+OPENED_WAIT = 0.6           # seconds a tab a page opens is waited for, before the platform opens it itself: a tab
                             # hidden from the user's tab strip opens none (Chrome says it would, then doesn't)
 VIEWPORT = (1280, 800, 1.0)  # the tab's size when no page has said its view's: (width, height, device pixel ratio)
 QUALITY = 50                # the screencast's JPEG quality: at 2x, 70 costs Chrome ~20% more per frame, unseen
@@ -134,7 +134,7 @@ CONSOLE_KEEP = 200          # the console messages kept per tab
 CLOSED_KEEP = 25            # tabs closed, kept to reopen (Cmd+Shift+T), latest last
 ICON_MAX = 8000             # characters of a tab's icon's address kept (a data: one can be long), else none
 UI_WORLD = "ag-ui"          # the world UI_JS runs in, in each of a tab's pages: of its own, apart from the page's
-UI_BINDING = "__agUISay"    # how it tells the dashboard (Runtime.addBinding, in that world only)
+UI_BINDING = "__agUISay"    # how it tells the platform (Runtime.addBinding, in that world only)
 UPLOAD_KEEP = 86400.0       # seconds a file the user gave a page is kept (the page reads it when it sends it, later)
 MAX_UPLOAD = 22_000_000     # the largest file the user gives a page through the view (sent as base64, in JSON)
 DOWNLOADS_SHOWN = 5         # the downloads done the view is told of, the latest
@@ -262,7 +262,7 @@ def popup_window(features) -> bool:
 
 
 def ordinary_ua(exe: str) -> Optional[str]:
-    """The user agent the Chrome `exe` sends with a window, for the dashboard's own to send headless. Headless, Chrome
+    """The user agent the Chrome `exe` sends with a window, for the platform's own to send headless. Headless, Chrome
     names itself "HeadlessChrome/156.0.0.0" in it -- in every request's User-Agent and navigator.userAgent, a worker's
     too -- and some sites refuse it outright: Figma's CloudFront answers a file's page with a 403 "Request blocked",
     whatever the login. Given at launch (--user-agent) it is every request's, workers' and frames' alike; its client
@@ -296,7 +296,7 @@ UA_DATA_JS = "location.protocol === 'file:' && navigator.userAgentData ? navigat
 
 
 def ua_metadata(cdp: "Cdp") -> Optional[dict]:
-    """The detail of the client hints the dashboard's own Chrome, its user agent given (`ordinary_ua`), would send --
+    """The detail of the client hints the platform's own Chrome, its user agent given (`ordinary_ua`), would send --
     its full version, its platform's version: Chrome sends them empty for a user agent given at launch (a site asking
     gets "" where ordinary Chrome says "156.0.8078.80"), so each tab is given them (`_open`,
     Emulation.setUserAgentOverride). Its brands and platform, which Chrome keeps, read from a page of its own that is a
@@ -341,7 +341,7 @@ def ua_metadata(cdp: "Cdp") -> Optional[dict]:
 
 
 def available() -> bool:
-    """Whether a Browser can be started here: a Chrome -- the ag app's (frontend/desktop/DESIGN.md), the dashboard's own, or the
+    """Whether a Browser can be started here: a Chrome -- the ag app's (frontend/desktop/DESIGN.md), the platform's own, or the
     user's (`mode`) -- on Unix (its own is handed its pipe by a shell)."""
     return os.name == "posix" and (mode() in ("app", "mine") or executable() is not None)
 
@@ -488,7 +488,7 @@ class Cdp:
 
 
 class PipeCdp(Cdp):
-    """The dashboard's own Chrome, started headless with its DevTools pipe on fds 3 (it reads) and 4 (it writes), each
+    """The platform's own Chrome, started headless with its DevTools pipe on fds 3 (it reads) and 4 (it writes), each
     message ended by a NUL; stopping it ends the Chrome."""
 
     mode = "own"
@@ -612,7 +612,7 @@ class WsCdp(Cdp):
                 head += chunk
         except socket.timeout:
             self.sock.close()
-            raise BrowserError("Chrome did not let the dashboard in: click Allow in its \"Allow remote debugging?\" "
+            raise BrowserError("Chrome did not let the platform in: click Allow in its \"Allow remote debugging?\" "
                                "dialog, then try again", 409) from None
         head, rest = head.split(b"\r\n\r\n", 1)
         status = head.split(b"\r\n", 1)[0].decode("latin-1")
@@ -688,7 +688,7 @@ class Unanswered(BrowserError):
 
 
 class AppCdp(Cdp):
-    """The ag app's Chromium (frontend/desktop/DESIGN.md, "The app link"): the app connected to the dashboard (api/desktop.py's
+    """The ag app's Chromium (frontend/desktop/DESIGN.md, "The app link"): the app connected to the platform (api/desktop.py's
     socket) and plays the browser's part over it -- its targets are its native pages, each session one page's own
     in-app connection. Messages come in by `got` (from the socket's task) and go out by `send` (to it, from any thread);
     the app opens no port. Stopping it closes the socket: the app closes its pages, to open them again when it connects
@@ -773,7 +773,7 @@ def cookie_param(c: dict) -> dict:
     return p
 
 
-MINE_OFF = ("Your Chrome is not open to the dashboard: open chrome://inspect/#remote-debugging in it and turn remote "
+MINE_OFF = ("Your Chrome is not open to the platform: open chrome://inspect/#remote-debugging in it and turn remote "
             "debugging on (Chrome 144 or later), then try again")
 PAUSED = ("This Browser is paused while the ag app is closed: its pages live in the app, and come back when it opens. "
           "Ask the user to open the ag app")
@@ -787,7 +787,7 @@ def app_marker() -> str:
 
 def _chrome_env() -> Dict[str, str]:
     """The environment the Chrome runs in: the app's own, which Galaxia starts it with less what would tie it to an
-    agent's session (the dashboard's apps/process.py, `environment`)."""
+    agent's session (the platform's apps/process.py, `environment`)."""
     return dict(os.environ)
 
 
@@ -795,7 +795,7 @@ _NO_LOCK = contextlib.nullcontext()
 
 
 def video_on() -> bool:
-    """Whether a Browser in the dashboard's own Chrome is shown as video (video.py): the setting `video`, true unless
+    """Whether a Browser in the platform's own Chrome is shown as video (video.py): the setting `video`, true unless
     it says false."""
     return SETTINGS.get("video", True) is not False
 
@@ -824,7 +824,7 @@ def devtools_port() -> Optional[Tuple[int, str]]:
 
 
 class Chrome:
-    """The Chrome every Browser uses (module doc): connected by `cdp()` -- the dashboard's own, started headless, or
+    """The Chrome every Browser uses (module doc): connected by `cdp()` -- the platform's own, started headless, or
     the user's, as `mode` says, a change of it taken at the next use -- its events handed to the Browser whose tab
     they are of. Its own is stopped by `idle` once no Browser was used for IDLE_STOP; the user's stays connected (a
     new connection is one more "Allow" for the user to click)."""
@@ -835,7 +835,7 @@ class Chrome:
         self.conn: Optional[Cdp] = None
         self.used = time.time()
         self.closed = False
-        self.status = ""                                 # "allow": waiting on the user to allow the dashboard in Chrome
+        self.status = ""                                 # "allow": waiting on the user to allow the platform in Chrome
         self.app: Optional[AppCdp] = None                # the ag app's link, while it is connected (`attach_app`)
         self.chores: "queue.Queue" = queue.Queue()       # what an event asks done that must wait on Chrome: not on its reader
         threading.Thread(target=self._chores, name="ag-browser-chores", daemon=True).start()
@@ -858,7 +858,7 @@ class Chrome:
             if self.conn is not None and self.conn.alive and self.conn.mode == want:
                 return self.conn
             if self.closed:
-                raise BrowserError("the dashboard is stopping")
+                raise BrowserError("the platform is stopping")
             if self.conn is not None:                    # the other Chrome, or one gone: its tabs to open again here
                 old, self.conn = self.conn, None
                 old.stop()
@@ -996,7 +996,7 @@ class Chrome:
         if self.app is not None and self.app is not conn:
             self.app.stop()
         if conn is not None:
-            if conn.mode == "mine":                      # the user's Chrome runs on: the dashboard's tabs closed in it
+            if conn.mode == "mine":                      # the user's Chrome runs on: the platform's tabs closed in it
                 for b in list(self.browsers.open.values()):
                     for t in list(b.tabs):
                         conn.post("Target.closeTarget", {"targetId": t.target})
@@ -1178,7 +1178,7 @@ class Browser:
         self.address_asked = 0                           # times the view's address bar was asked for (`ask_address`)
         self.popup_asked = 0.0                           # when a page last asked for a popup window (`popup_window`)
         self.asked = 0                                   # tabs its pages asked for not yet among its tabs: Chrome's
-                                                         # not yet taken in (`adopt`), or not yet opened by the dashboard
+                                                         # not yet taken in (`adopt`), or not yet opened by the platform
         self.quick_until = 0.0                           # the screen sent at QUICK_SCALE until then
         self.pressed_at: Optional[Tuple[float, float]] = None   # where the button went down, for a drag
         self.sharpen: Optional[threading.Timer] = None   # what sends it at full density again after
@@ -1250,7 +1250,7 @@ class Browser:
         hints = (("Emulation.setUserAgentOverride", {"userAgent": cdp.ua, "userAgentMetadata": cdp.ua_meta}),) \
             if cdp.ua and cdp.ua_meta else ()   # its client hints' detail, as ordinary Chrome's: `ua_metadata`
         native = (("Runtime.addBinding", {"name": CUES_BINDING, "executionContextName": CUES_WORLD}),   # the
-                  ("Page.addScriptToEvaluateOnNewDocument", {"source": CUES_JS, "worldName": CUES_WORLD,  # dashboard's
+                  ("Page.addScriptToEvaluateOnNewDocument", {"source": CUES_JS, "worldName": CUES_WORLD,  # platform's
                                                               "runImmediately": True})) \
             if cdp.mode == "app" else ()                 # marks, drawn in the ag app's page itself: `_draw_cues`
         windowless = () if cdp.mode == "app" else (   # a native page in the ag app shows its own choosers, passkey
@@ -1259,7 +1259,7 @@ class Browser:
             ("Runtime.addBinding", {"name": UI_BINDING, "executionContextName": UI_WORLD}),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": UI_JS, "worldName": UI_WORLD, "runImmediately": True}))
         scheme = self.browsers.scheme
-        themed = ((SCHEME_CALL, scheme_params(scheme)),) if scheme else ()   # the dashboard's theme: `set_scheme`
+        themed = ((SCHEME_CALL, scheme_params(scheme)),) if scheme else ()   # the platform's theme: `set_scheme`
         for method, params in (*hints, ("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("DOM.enable", {}),
                                ("Overlay.enable", {}), ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
                                *themed, *windowless, *native):
@@ -1301,11 +1301,11 @@ class Browser:
                              "down, or slow") from None
 
     # PASSKEYS. A page asking for a passkey (Touch ID, a security key, a phone: WebAuthn) makes Chrome show its own
-    # prompt over the tab, which no one sees in the dashboard's own Chrome (headless; nor, likely, on a tab hidden in
+    # prompt over the tab, which no one sees in the platform's own Chrome (headless; nor, likely, on a tab hidden in
     # the user's) -- and while it is up, Chrome drops the tab's input: the user's clicks and keys, and the agent's, so
     # the page's other ways ("Other options", "Try another way") can't be clicked. With WebAuthn's test mode on
     # (`WebAuthn.enable`), Chrome shows no prompt and has no authenticator for the request: it waits on the page, which
-    # takes input. Passkeys can't be used in a Browser, then (in the dashboard's own Chrome the user's aren't there
+    # takes input. Passkeys can't be used in a Browser, then (in the platform's own Chrome the user's aren't there
     # anyway), and none is made: a request to make one waits the same.
 
     def _size(self, cdp: Cdp, tab: Tab) -> None:
@@ -1659,7 +1659,7 @@ class Browser:
         self.chrome.later(self._recast)
 
     def _recast(self) -> None:
-        """While a page watches, the active tab's screen at the view's size: as video where it can be (the dashboard's
+        """While a page watches, the active tab's screen at the view's size: as video where it can be (the platform's
         own Chrome, a page that decodes it: video.py), as the screencast's frames until it comes and for any
         other page; off otherwise."""
         cdp = self.chrome.conn
@@ -1900,7 +1900,7 @@ class Browser:
         return {"count": int(v.get("count") or 0), "index": int(v.get("index", -1))}
 
     def _chooser(self, tab: Tab, params: dict) -> None:
-        """The page opened a file chooser (Page.fileChooserOpened: Chrome shows none, the dashboard taking it): for the
+        """The page opened a file chooser (Page.fileChooserOpened: Chrome shows none, the platform taking it): for the
         view to open the user's own (`chosen`), and the agent to hear of (`_after`)."""
         node, accept = params.get("backendNodeId"), ""
         if node:
@@ -1958,7 +1958,7 @@ class Browser:
             return 0
         paths = self._uploaded(ids)
         if c.get("node") is None:
-            raise BrowserError("the page asked for files in a way the dashboard can't answer")
+            raise BrowserError("the page asked for files in a way the platform can't answer")
         paths = paths if c["mode"] == "multiple" else paths[:1]
         self.live().call("DOM.setFileInputFiles", {"files": paths, "backendNodeId": c["node"]}, tab.session)
         with self.lock:
@@ -2139,7 +2139,7 @@ class Browser:
 
     # -- copy and paste. The page's own: Chrome's copy, cut and paste commands, so its copy and paste handlers run as
     # they would for the user -- Google Docs and code editors keep no selection a script can read and fill the
-    # clipboard themselves. In the dashboard's own Chrome the clipboard is Chrome's, not the Mac's (headless Chrome
+    # clipboard themselves. In the platform's own Chrome the clipboard is Chrome's, not the Mac's (headless Chrome
     # keeps its own, in memory): what a copy put there is read back for the user's, and what the user pastes is put
     # there first. In the user's own Chrome it is the Mac's already.
 
@@ -2208,7 +2208,7 @@ class Browser:
 
     def _asked_for(self, url: str) -> None:
         """A tab its page means to open, at `url`: Chrome opens it (and `adopt` takes it) -- but not from a tab hidden
-        from the user's tab strip, there Chrome says it would and then doesn't. So: opened by the dashboard if no tab
+        from the user's tab strip, there Chrome says it would and then doesn't. So: opened by the platform if no tab
         did in OPENED_WAIT. Shown, or behind if the click that asked was a Cmd/Ctrl or middle one. Not a blank one:
         what the page puts in it later can't be followed."""
         if not re.match(r"(?i)(https?|file):", url):
@@ -2342,7 +2342,7 @@ class Browser:
         self._save()
 
     def open_link(self, url: str) -> str:
-        """A link the user clicked in the dashboard (its panel's `open-url` intent): opened in the tab shown when that is
+        """A link the user clicked in the platform (its panel's `open-url` intent): opened in the tab shown when that is
         its only one and blank -- a Browser just opened for the link -- else in a new tab. A page on the web only."""
         url = (url or "").strip()
         if not re.match(r"https?://", url, re.I):
@@ -2641,11 +2641,11 @@ class Browser:
         self.note("pressed Esc to stop you")
         self._publish()
 
-    # -- the ag app's native page (frontend/desktop/DESIGN.md, "What the dashboard draws over the page", "Your input"): the
-    # dashboard can't draw over it, and the user's input goes to it, not through `input`
+    # -- the ag app's native page (frontend/desktop/DESIGN.md, "What the platform draws over the page", "Your input"): the
+    # platform can't draw over it, and the user's input goes to it, not through `input`
 
     def _draw_cues(self, s: dict) -> None:
-        """What the dashboard draws over the screen elsewhere -- what the agent is about to do, does, and did last; the
+        """What the platform draws over the screen elsewhere -- what the agent is about to do, does, and did last; the
         user's Pick or Area -- told to the page's CUES_JS to draw, when it changed; and the app told whether the
         user's Esc on the page is ag's (`_escape`): while the agent acts or is about to, and during a Pick or Area.
         Drawn in the active tab's page; the one drawn in before, left, has its marks taken away. The agent's last
@@ -2695,7 +2695,7 @@ class Browser:
     def set_mode(self, mode: Optional[str]) -> None:
         """The user's Pick begun -- Chrome's own inspector: the element under the pointer outlined, the page given no
         input, a click picks (`_picked`) -- or their Area (CUES_JS: the box they drag, `_cue_said`), or either ended
-        (None). Where the dashboard draws the screen, its view does these itself (`pick`)."""
+        (None). Where the platform draws the screen, its view does these itself (`pick`)."""
         mode = mode if mode in ("pick", "area") else None
         cdp = self.live()
         tab = self.tab()
@@ -3255,13 +3255,13 @@ KEYS = {   # a key's name -> (its code, its Windows virtual key code)
 EDIT_COMMANDS = {("a", False): "selectAll", ("c", False): "copy", ("x", False): "cut", ("v", False): "paste",
                  ("z", False): "undo", ("z", True): "redo"}
 MODIFIERS = {"alt": 1, "option": 1, "control": 2, "ctrl": 2, "meta": 4, "cmd": 4, "command": 4, "shift": 8}
-CHROME_ON_MAC = sys.platform == "darwin"     # where the dashboard's Chrome runs: this machine, the user's or its own
+CHROME_ON_MAC = sys.platform == "darwin"     # where the platform's Chrome runs: this machine, the user's or its own
 
 
 def _for_chrome(mods: int) -> int:
     """Modifiers (CDP's: Alt 1, Ctrl 2, Meta 4, Shift 8) as Chrome takes them for its shortcuts -- a link opened in a
     tab behind, Find, copy and paste: Cmd on macOS, Ctrl elsewhere. The user may be on a Mac while Chrome runs on
-    Linux (the dashboard over SSH), and the agent names Meta as on a Mac; so where Chrome is not on macOS, Cmd held
+    Linux (the platform over SSH), and the agent names Meta as on a Mac; so where Chrome is not on macOS, Cmd held
     without Ctrl is sent as Ctrl."""
     if CHROME_ON_MAC or not mods & 4 or mods & 2:
         return mods
@@ -3269,8 +3269,8 @@ def _for_chrome(mods: int) -> int:
 HIGHLIGHT = {"showInfo": True, "showAccessibilityInfo": True, "contentColor": {"r": 80, "g": 140, "b": 255, "a": 0.22},
              "paddingColor": {"r": 80, "g": 200, "b": 120, "a": 0.18}, "borderColor": {"r": 40, "g": 100, "b": 230, "a": 1}}
 
-# The dashboard's script in each of a tab's pages (and the frames of the page's own origin), in UI_WORLD: a world of
-# its own, which the page neither sees nor changes, the DOM shared. It tells the dashboard (UI_BINDING, `Browser._ui`)
+# The platform's script in each of a tab's pages (and the frames of the page's own origin), in UI_WORLD: a world of
+# its own, which the page neither sees nor changes, the DOM shared. It tells the platform (UI_BINDING, `Browser._ui`)
 # what Chrome would show itself and a Chrome with no window doesn't: the pointer's shape (CSS's, its "auto" made what
 # Chrome makes it); a tooltip, after a hover; a drop-down's list or a date or color picker -- whose opening it
 # stops (they open unseen, if at all) -- for the view to show in the user's own Chrome, what they choose set back
@@ -3369,7 +3369,7 @@ UI_JS = r"""(() => {
   for (const t of ['mousedown', 'keydown', 'wheel', 'scroll']) addEventListener(t, putAway, { capture: true, passive: true });
   document.addEventListener('mouseout', (e) => { if (!e.relatedTarget) { cursor = ''; hideTip(); } }, true);
 
-  // a drop-down's list, a date's or color's picker: not opened here, shown by the dashboard
+  // a drop-down's list, a date's or color's picker: not opened here, shown by the platform
   const PICKERS = new Set(['date', 'time', 'datetime-local', 'month', 'week']);
   const dropdown = (s) => !!s && s.localName === 'select' && !s.multiple && !(s.size > 1) && !s.disabled
     && getComputedStyle(s).appearance !== 'base-select';
@@ -3416,7 +3416,7 @@ UI_JS = r"""(() => {
     }
   }, true);
 
-  // a field's suggestions (its <datalist>): those matching what it has, shown by the dashboard under it, as the
+  // a field's suggestions (its <datalist>): those matching what it has, shown by the platform under it, as the
   // user clicks into it or types; none: gone
   let suggesting = null;
   const listed = (el) => !!el && el.localName === 'input' && !!el.list && !el.disabled && !el.readOnly;
@@ -3457,7 +3457,7 @@ UI_JS = r"""(() => {
   }, true);
 
   globalThis.__agUI = {
-    choose(v) {                                    // what the user chose in the dashboard's list or picker
+    choose(v) {                                    // what the user chose in the platform's list or picker
       const el = open;
       if (!el || !el.isConnected) return false;
       if (el.localName === 'select') { if (el.selectedIndex === v) return true; el.selectedIndex = v; }
@@ -3500,7 +3500,7 @@ UI_JS = r"""(() => {
 })()"""
 
 
-# The ag app's native pages (frontend/desktop/DESIGN.md, "What the dashboard draws over the page"): the dashboard can't draw over
+# The ag app's native pages (frontend/desktop/DESIGN.md, "What the platform draws over the page"): the platform can't draw over
 # a native page, so what it draws over the screen elsewhere is drawn in the page itself -- by CUES_JS, in a world of its
 # own (the page's scripts neither see nor change its variables), its marks in a closed shadow root they can't reach into,
 # never taking a pointer event but while the user drags an Area. It tells ag, by its binding, what the user does in the
@@ -3632,7 +3632,7 @@ CUES_JS = r"""(() => {
     clearTimeout(typed);
     typed = setTimeout(() => say({ t: "typed" }), 400);
   }, { capture: true, passive: true });
-  // Cmd+F (Ctrl+F) the page doesn't take itself (Google Docs has its own find): the dashboard's find bar
+  // Cmd+F (Ctrl+F) the page doesn't take itself (Google Docs has its own find): the platform's find bar
   addEventListener("keydown", (ev) => {
     if (!ev.isTrusted || !(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== "f") return;
     setTimeout(() => { if (!ev.defaultPrevented) say({ t: "find" }); }, 0);
@@ -3798,7 +3798,7 @@ def instructions() -> str:
     return (
         "# Browser\n\n"
         "You are the agent of a Browser in the ag dashboard: a Chrome tab you share with the user. They see the page "
-        "live in the dashboard and can click, type and navigate in it themselves, at any time -- also while you work. "
+        "live in the platform and can click, type and navigate in it themselves, at any time -- also while you work. "
         f"For this browser use its tools, named {TOOL_PREFIX}<tool> ({TOOL_PREFIX}snapshot, {TOOL_PREFIX}click, "
         f"{TOOL_PREFIX}type, {TOOL_PREFIX}navigate, {TOOL_PREFIX}screenshot, ...; below each is called by its own name), "
         "not other browser tools: those drive a browser the user does not see.\n\n"
@@ -4017,7 +4017,7 @@ TOOLS = [
 
 
 class Browsers:
-    """Every Browser the dashboard serves (module doc)."""
+    """Every Browser the platform serves (module doc)."""
 
     def __init__(self, tell: Optional[Callable[[str, str], None]] = None):
         self.tell_fn = tell                              # (key, text): what its agent is told (backend.py's)
@@ -4028,7 +4028,7 @@ class Browsers:
         self.chrome = Chrome(self)
         self.logins_lock = threading.Lock()
         self.logins: Optional[Tuple[float, list]] = None   # the user's Chrome's cookies, read to pick from (`login_sites`)
-        self.scheme: Optional[str] = None                # "light" or "dark": the dashboard's theme (`set_scheme`)
+        self.scheme: Optional[str] = None                # "light" or "dark": the platform's theme (`set_scheme`)
 
     def close(self) -> None:
         self.chrome.close()
@@ -4037,7 +4037,7 @@ class Browsers:
 
     def keep(self, key: str, root: str, gatherer: str) -> dict:
         """A Browser of the app's (an instance the host opened, or adopted: backend.py), its row made if it has none
-        yet -- one the dashboard made before keeps its own, its tabs with it: its settings (`config`)."""
+        yet -- one the platform made before keeps its own, its tabs with it: its settings (`config`)."""
         if not KEY.fullmatch(key or ""):
             raise BrowserError("not a Browser's key")
         conn = _db()
@@ -4091,11 +4091,11 @@ class Browsers:
             b._publish()
 
     def set_scheme(self, scheme: str) -> dict:
-        """The dashboard's theme as its page shows it, light or dark (SCHEMES): every Browser's pages shown in it, as
+        """The platform's theme as its page shows it, light or dark (SCHEMES): every Browser's pages shown in it, as
         the user's own Chrome shows them in their system's -- each tab open now at once, each opened later as it opens
-        (`Browser._open`). Told by the dashboard's page at its start, on each change of its theme, and when it is looked
+        (`Browser._open`). Told by the platform's page at its start, on each change of its theme, and when it is looked
         at again (two pages in different themes: the one looked at last). Until one tells, a page has its Chrome's
-        own: light in the dashboard's (headless), the system's in the user's or the ag app's."""
+        own: light in the platform's (headless), the system's in the user's or the ag app's."""
         if scheme not in SCHEMES:
             raise BrowserError(f"scheme: one of {', '.join(SCHEMES)}")
         with self.lock:
@@ -4115,7 +4115,7 @@ class Browsers:
                         pass
         return {"scheme": scheme}
 
-    # -- logins: the user's Chrome's, copied into the dashboard's own, for every Browser of the dashboard
+    # -- logins: the user's Chrome's, copied into the platform's own, for every Browser of the platform
 
     def _their_cookies(self) -> list:
         """The user's Chrome's cookies -- over its remote debugging, a connection of its own (Chrome asks the user to
@@ -4150,8 +4150,8 @@ class Browsers:
         return {"sites": [{"site": s, "cookies": n} for s, n in sorted(sites.items()) if s]}
 
     def import_logins(self, sites: list) -> dict:
-        """The cookies of `sites` (figma.com: www.figma.com's too), from the user's Chrome into the dashboard's own --
-        its profile every Browser of the dashboard uses; then dropped from memory. Tabs on them loaded again."""
+        """The cookies of `sites` (figma.com: www.figma.com's too), from the user's Chrome into the platform's own --
+        its profile every Browser of the platform uses; then dropped from memory. Tabs on them loaded again."""
         want = {str(s).strip().strip(".").lower() for s in sites or [] if str(s).strip()}
         if not want:
             raise BrowserError("no site picked")
@@ -4667,7 +4667,7 @@ class Browsers:
                 time.sleep(0.1)
             b._retitle(tab)
         out = [did]
-        end = time.time() + OPENED_WAIT + 3              # a tab its page asked for, opened by the dashboard
+        end = time.time() + OPENED_WAIT + 3              # a tab its page asked for, opened by the platform
         while b.asked and time.time() < end:
             time.sleep(0.05)
         with b.lock:

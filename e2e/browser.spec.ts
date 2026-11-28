@@ -351,7 +351,7 @@ test("in the desktop app the page's own native page is placed over the panel's s
   expect([placed.x, placed.y, placed.w, placed.h].map(Math.round)).toEqual(
     [box.x, box.y, box.width, box.height].map(Math.round),
   );
-  // something of the dashboard's over it: covered, and the still picture the app sends drawn in the panel's screen
+  // something of the platform's over it: covered, and the still picture the app sends drawn in the panel's screen
   await page.evaluate(() => {
     const d = document.createElement("div");
     d.id = "over";

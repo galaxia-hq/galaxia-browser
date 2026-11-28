@@ -145,7 +145,7 @@ class ExecutableTest(Home):
 
 
 class OrdinaryUaTest(Home):
-    """The user agent the dashboard's own Chrome is started with: ordinary Chrome's, of the version installed."""
+    """The user agent the platform's own Chrome is started with: ordinary Chrome's, of the version installed."""
 
     def chrome(self, says: str) -> str:
         exe = self.write(f"chrome{len(os.listdir(self.root))}", f"#!/bin/sh\necho '{says}'\n")
@@ -251,14 +251,14 @@ class ShortcutKeyTest(unittest.TestCase):
 
 
 class MineTest(Home):
-    """Which Chrome: the dashboard's own, or the user's ("mine"), found by the port its DevToolsActivePort names."""
+    """Which Chrome: the platform's own, or the user's ("mine"), found by the port its DevToolsActivePort names."""
 
     def test_the_setting_says_which(self):
         self.assertEqual(browser.mode(), "own")
         self.settings(profile="mine")
         self.assertEqual(browser.mode(), "mine")
         with mock.patch.object(browser, "executable", lambda: None):
-            self.assertTrue(browser.available())          # the user's Chrome: none of the dashboard's needed
+            self.assertTrue(browser.available())          # the user's Chrome: none of the platform's needed
 
     def test_the_user_s_chrome_is_found_by_its_devtools_active_port(self):
         d = os.path.join(self.tmp.name, "Chrome")
@@ -344,7 +344,7 @@ def ax(nid, role, name="", kids=(), parent=None, node=None, value=None, ignored=
 
 
 class ShownTest(unittest.TestCase):
-    """What UI_JS reports, from a page the dashboard doesn't control, as the view is told it: checked, cut to size."""
+    """What UI_JS reports, from a page the platform doesn't control, as the view is told it: checked, cut to size."""
 
     def test_the_pointer_s_shape_is_css_s_its_images_from_the_web_or_data_only(self):
         for ok in ("pointer", "text", "grab", 'url("data:image/png;base64,AAAA") 4 4, pointer',
@@ -537,7 +537,7 @@ class ChromeBase(Home):
 class ChromeTest(ChromeBase):
     """The whole of it against a real Chrome, headless: the agent's tools, the user's input and picks, the screen."""
 
-    def test_a_link_clicked_in_the_dashboard_opens_in_its_blank_tab_then_in_new_ones(self):
+    def test_a_link_clicked_in_the_platform_opens_in_its_blank_tab_then_in_new_ones(self):
         first = self.serve("first.html", "<title>First</title><p>one</p>")
         second = first.replace("first.html", "second.html")
         self.write("second.html", "<title>Second</title><p>two</p>")
@@ -726,7 +726,7 @@ class ChromeTest(ChromeBase):
         got: dict = {}
         clicking = threading.Thread(target=lambda: got.update(r=self.call("click", ref=self.ref(outline, 'link "New tab'))))
         clicking.start()
-        # the page's ask seen through (`_asked_for`): Chrome opened the tab, the dashboard opens none instead
+        # the page's ask seen through (`_asked_for`): Chrome opened the tab, the platform opens none instead
         asks: list = []
         self.assertTrue(self.until(lambda: asks.extend(t for t in threading.enumerate() if t.name == "ag-browser-open")
                                    or asks), "no tab asked for")
@@ -760,8 +760,8 @@ class ChromeTest(ChromeBase):
         self.assertIn(hints["architecture"], ("arm", "x86"))
         self.assertEqual(hints["bitness"], "64")
 
-    def test_its_pages_are_shown_in_the_dashboard_s_theme(self):
-        """The dashboard's page tells its theme (set_scheme): a page open then is shown in it at once, and one opened
+    def test_its_pages_are_shown_in_the_platform_s_theme(self):
+        """The platform's page tells its theme (set_scheme): a page open then is shown in it at once, and one opened
         later is opened in it -- as a site with a dark look shows it in one's own Chrome in a dark system."""
         dark = "matchMedia('(prefers-color-scheme: dark)').matches"
         url = self.serve("scheme.html", "<!doctype html><title>Scheme</title>")
@@ -941,7 +941,7 @@ class ChromeTest(ChromeBase):
         p = self.popup("menu")
         self.assertTrue(p["link"].startswith("http://localhost:") and p["link"].endswith("/two.html"), p["link"])
         self.assertEqual((p["linkText"], p["editable"]), ("A link", False))
-        self.click_at(self.at("own"), button="right")               # the page's own menu: none of the dashboard's
+        self.click_at(self.at("own"), button="right")               # the page's own menu: none of the platform's
         time.sleep(0.5)
         self.assertEqual(self.b.state()["popup"]["n"], p["n"])
 
@@ -1759,7 +1759,7 @@ class WatchedTest(ChromeBase):
 
 class UsersChromeTest(Home):
     """"mine" against a stand-in for the user's Chrome -- one with its debugging on (headless here, a profile of its
-    own): reached over a WebSocket, the Browser's tab hidden in it, closed when the dashboard stops, the Chrome left
+    own): reached over a WebSocket, the Browser's tab hidden in it, closed when the platform stops, the Chrome left
     running; and a change of `browser_profile` taken at the next use, the tabs opened again in the other Chrome."""
 
     def setUp(self):
@@ -1791,7 +1791,7 @@ class UsersChromeTest(Home):
                                                    "(application_layer/server/TODO.md: Browser, Linux)")
     def test_a_browser_in_the_user_s_chrome(self):
         self.text("navigate", url=os.path.join(self.root, "index.html"))
-        self.assertEqual(type(self.bs.chrome.conn), browser.PipeCdp)    # the dashboard's own, by default
+        self.assertEqual(type(self.bs.chrome.conn), browser.PipeCdp)    # the platform's own, by default
         self.settings(profile="mine")
         self.assertIn("page: Shop checkout", self.text("snapshot"))     # the same page, opened again in the user's
         conn = self.bs.chrome.conn
@@ -1814,7 +1814,7 @@ class UsersChromeTest(Home):
         self.assertIsNone(self.chrome.poll())                            # the user's Chrome runs on
         self.assertEqual(conn.alive, False)
 
-    def test_a_tab_a_page_opens_from_a_hidden_tab_is_opened_by_the_dashboard(self):
+    def test_a_tab_a_page_opens_from_a_hidden_tab_is_opened_by_the_platform(self):
         self.settings(profile="mine")
         self.text("navigate", url=os.path.join(self.root, "index.html"))
         outline = self.text("snapshot")
@@ -1853,8 +1853,8 @@ class LoginsTest(unittest.TestCase):
 
 @unittest.skipUnless(browser.available(), "no Chrome here")
 class ImportLoginsTest(Home):
-    """Logins from a stand-in for the user's Chrome (debugging on, headless, a profile of its own) into the dashboard's
-    own: the sites listed by name and count, the picked ones' cookies copied -- and still there once the dashboard's
+    """Logins from a stand-in for the user's Chrome (debugging on, headless, a profile of its own) into the platform's
+    own: the sites listed by name and count, the picked ones' cookies copied -- and still there once the platform's
     Chrome stopped and started again (closed as it closes itself, so it wrote them)."""
 
     def setUp(self):

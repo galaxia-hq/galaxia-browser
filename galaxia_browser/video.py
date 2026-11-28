@@ -32,7 +32,7 @@ import threading
 import time
 from typing import Callable, Dict, Optional
 
-FLAGS = ["--enable-unsafe-extension-debugging",   # the dashboard's own Chrome: an extension loaded over its pipe
+FLAGS = ["--enable-unsafe-extension-debugging",   # the platform's own Chrome: an extension loaded over its pipe
          "--force-device-scale-factor=2"]           # its screen at 2x: the JPEG frames, where no video, sharp too
 BINDING = "__agVideo"
 START_TRIES = 2             # a capture's start tried so many times (it can fail on Chrome's side, now and then)
@@ -51,7 +51,7 @@ LOADING = threading.Lock()      # the extension loaded once in a Chrome: loaded 
 MANIFEST = {"manifest_version": 3, "name": "ag capture", "version": "1.0", "description": "The ag dashboard's Browser, as video",
             "permissions": ["tabCapture", "activeTab"], "action": {}, "background": {"service_worker": "worker.js"}}
 
-WORKER = r"""// Its button pressed on a tab (by the dashboard, Extensions.triggerAction): a stream id for the tab, to the capturer.
+WORKER = r"""// Its button pressed on a tab (by the platform, Extensions.triggerAction): a stream id for the tab, to the capturer.
 chrome.action.onClicked.addListener(async (tab) => {
   try { chrome.runtime.sendMessage({ streamId: await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }) }); }
   catch (e) { chrome.runtime.sendMessage({ error: String((e && e.message) || e) }); }

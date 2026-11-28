@@ -1,6 +1,6 @@
 """The Browser's backend: a plain program, run as its manifest says (`python -m galaxia_browser.backend`) --
 `setup(galaxia)` registers what it answers on the `galaxia` object (connect()'s, or a test's FakeGalaxia's), then
-`galaxia.run()` serves it until the dashboard closes the connection, and its Chrome is stopped. The app's side of what
+`galaxia.run()` serves it until the platform closes the connection, and its Chrome is stopped. The app's side of what
 core.py does (module doc there):
 
     instances    an instance is a Browser: its key the instance's id, its folder the agent's; asleep with its task
@@ -31,7 +31,7 @@ Its panel's requests (its galaxia.request and galaxia.stream):
          pick {x, y | box}, unpick {id}, dialog {accept, text}, copy {cut}, choose {n, index, value}, find {q, back,
          again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {i}, tab {action, index, url, to, muted,
          step}, stop, watch {page, visible}, where {i}
-    POST scheme {scheme}     the dashboard's theme, light or dark: every Browser's pages shown in it
+    POST scheme {scheme}     the platform's theme, light or dark: every Browser's pages shown in it
     GET  logins / POST logins {sites}   the user's Chrome's sites with logins / those copied into the Browsers' Chrome
     GET  visited?q= / POST visited {forget}   the pages to suggest for what is typed in the address bar, {pages: [{url,
          title}]} (visited.py: every Browser's) / one of them forgotten
@@ -246,7 +246,7 @@ def setup(galaxia) -> "core.Browsers":
         return {"done": browser(here).navigate(_text(body, "url"), _text(body, "action"))}
 
     @route("POST", "open")
-    def open_link(here, body):                           # a link clicked in the dashboard (the open-url intent)
+    def open_link(here, body):                           # a link clicked in the platform (the open-url intent)
         return {"done": browser(here).open_link(_text(body, "url"))}
 
     @route("POST", "resize")

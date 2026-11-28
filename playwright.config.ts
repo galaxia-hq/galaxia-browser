@@ -1,7 +1,7 @@
-// The Browser's browser tests, as an app's own repository runs them (application_layer/testing/README.md): a dashboard
+// The Browser's browser tests, as an app's own repository runs them (application_layer/testing/README.md): a platform
 // of an installed Galaxia, on its test home, with this folder installed as an app and no other (`serve --app .`), and
 // Galaxia's Playwright helpers linked in at e2e/galaxia (`e2e_path --link`). GALAXIA_PYTHON: the Python Galaxia is
-// installed in (default python3); GALAXIA_E2E_PORT: the dashboard's port. The specs script the Browser's stream and
+// installed in (default python3); GALAXIA_E2E_PORT: the platform's port. The specs script the Browser's stream and
 // answer its routes themselves: no Chrome runs.
 //
 // Skipped in an engine, each saying why (skipIn): none. In Firefox, the address bar's paste is left out of its test
@@ -24,7 +24,7 @@ const USE = {
 
 export default defineConfig({
   testDir: "e2e",
-  workers: 1, // one dashboard, one home
+  workers: 1, // one platform, one home
   projects: [
     {
       name: "chromium",

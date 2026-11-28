@@ -1,6 +1,6 @@
 /* The Browser's panel (panel.js): its bar, its tabs, the page's screen (or, in the ag app, its native page over it),
-   the picks, and what the agent did -- the panel's whole size. The theme's colours are the dashboard's (the SDK sets
-   them on :root). Moved from the dashboard's css/09-browser.css as it was, less what laid it out in Chat. */
+   the picks, and what the agent did -- the panel's whole size. The theme's colours are the platform's (the SDK sets
+   them on :root). Moved from the platform's css/09-browser.css as it was, less what laid it out in Chat. */
 html, body { margin: 0; height: 100%; }
 body { background: var(--surface); color: var(--ink); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
 #app { height: 100%; }

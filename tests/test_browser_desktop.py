@@ -1,4 +1,4 @@
-"""The desktop app's link (core.py's AppCdp; the dashboard's /api/desktop relays it to the app's process as its
+"""The desktop app's link (core.py's AppCdp; the platform's /api/desktop relays it to the app's process as its
 `native` stream): once the desktop app connects, the home's Browsers live in its native pages -- opened there, without
 what only a windowless Chrome needs, no screencast for the panel -- and are paused, never moved, while it is away; only
 the desktop app, with the home's token, may connect; each message is the app's it is of ("app"), the Browser's handed
@@ -18,7 +18,7 @@ from unittest import mock
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, RejectConnection, Request, TextMessage
 
-from application_layer.testing import Dashboard, HomeBase
+from application_layer.testing import Platform, HomeBase
 from galaxia_browser import core as browser
 from test_browser import Home
 
@@ -163,7 +163,7 @@ class AppModeTest(AppHome):
 
 
 class OverThePageTest(AppHome):
-    """What the dashboard draws over the screen elsewhere, in the app's page (CUES_JS); Pick by Chrome's inspector;
+    """What the platform draws over the screen elsewhere, in the app's page (CUES_JS); Pick by Chrome's inspector;
     the user's Esc and input there (frontend/desktop/DESIGN.md, step 3)."""
 
     def setUp(self):
@@ -338,7 +338,7 @@ class Socket:
 
 
 class LinkRouteTest(HomeBase):
-    """The desktop app's link through a dashboard, the Browser installed there in a process of its own: its token
+    """The desktop app's link through a platform, the Browser installed there in a process of its own: its token
     checked, then relayed to the Browser's process (its `native` stream), each message tagged with the app's name --
     its Browsers' pages opened in the desktop app, and paused once it goes."""
 
@@ -346,7 +346,7 @@ class LinkRouteTest(HomeBase):
         super().setUp()
         self.root = os.path.join(os.path.realpath(self.tmp.name), "site")
         os.makedirs(self.root)
-        self.d = Dashboard(apps=[APP]).within(self)
+        self.d = Platform(apps=[APP]).within(self)
         self.port = self.d.port
         self.marker = os.path.join(self.d.data_folder("browser"), "desktop-browsers")
 
@@ -361,7 +361,7 @@ class LinkRouteTest(HomeBase):
         self.assertFalse(os.path.exists(self.marker))
 
     def tool(self, inst, name: str, args: dict, out: list) -> None:
-        """The agent's tool, called through the dashboard (in a thread: it waits on the desktop app's answers)."""
+        """The agent's tool, called through the platform (in a thread: it waits on the desktop app's answers)."""
         status, got, _ = self.d.ask("POST", "/api/apps/call", {"app": "browser", "gatherer": "g", "instance": inst.id,
                                                                "tool": name, "args": args})
         out.append((status, got))

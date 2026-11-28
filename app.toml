@@ -33,7 +33,7 @@ command = ["python", "-m", "galaxia_browser.backend"]
 [panel]
 entry = "panel/index.html"
 
-# a link clicked in the dashboard: opened in a Browser of its agent's task
+# a link clicked in the platform: opened in a Browser of its agent's task
 [[handles]]
 intent = "open-url"
 

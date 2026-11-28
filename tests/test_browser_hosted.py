@@ -1,9 +1,9 @@
 """The Browser as an app, its backend a process of its own (galaxia_browser.backend, on galaxia_app): driven as Galaxia
 drives it -- by the fake Galaxia, in the test's process: its manifest, its settings, its instances, what the user does
 told its agents in their channels, their next message seen, its panel's requests and its stream's frames (their bytes
-raw), what a home had before taken over once -- and served by a real dashboard on a test home
+raw), what a home had before taken over once -- and served by a real platform on a test home
 (application_layer.testing), the app in its own process: its panel's routes on the app's own origin, its stream through
-the dashboard, an older Browser's actor adopted with its tabs.
+the platform, an older Browser's actor adopted with its tabs.
 
 Run in the app's folder: python -m unittest discover -s tests."""
 import base64
@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest import mock
 
-from application_layer.testing import Dashboard, HomeBase
+from application_layer.testing import Platform, HomeBase
 from galaxia_app import frames
 from galaxia_app.manifest import load
 from galaxia_app.testing import FakeGalaxia
@@ -61,10 +61,10 @@ class Faked(unittest.TestCase):
 
     def message(self, fake: FakeGalaxia, channel: str, text: str) -> None:
         """The user's message to agent `channel`, stored as the home stores one."""
-        with fake.dashboard.changed:
-            fake.dashboard.rows.append({"row_id": len(fake.rows) + 1, "type": "user_message", "at": 0, "text": None,
+        with fake.platform.changed:
+            fake.platform.rows.append({"row_id": len(fake.rows) + 1, "type": "user_message", "at": 0, "text": None,
                                         "payload": {"text": text, "role": "user"}, "properties": {"channel": channel}})
-            fake.dashboard.changed.notify_all()
+            fake.platform.changed.notify_all()
 
 
 class AppTest(Faked):
@@ -138,8 +138,8 @@ class AppTest(Faked):
     def test_an_agent_attached_before_the_process_started_is_followed_from_the_browser_s_first_use(self):
         fake, bs = self.fake()
         i = fake.open(folder=self.root)
-        with fake.dashboard.lock:                              # attached while another process of the app's ran
-            fake.dashboard.attached[i.id].append("c1")
+        with fake.platform.lock:                              # attached while another process of the app's ran
+            fake.platform.attached[i.id].append("c1")
         self.message(fake, "c1", "before")
         self.assertEqual(fake.json(i, "GET", "config")[0], 200)  # its first use here
         b = bs.get(i.id)
@@ -226,7 +226,7 @@ class RequestTest(Faked):
     def test_its_stream_cancelled_its_page_leaves_the_browser(self):
         """The panel gone, Galaxia cancels its stream: the page no longer counts as watching the Browser (else its
         screencast would run on, and its Chrome never stop for want of use)."""
-        stream = self.f.dashboard.ask("request", {"instance": self.inst.to_dict(), "method": "GET", "path": "stream",
+        stream = self.f.platform.ask("request", {"instance": self.inst.to_dict(), "method": "GET", "path": "stream",
                                                   "query": {"_here": "1", "page": "pg1"}, "body": b""})
         self.assertEqual(next(stream)["status"], 200)
         self.assertEqual(next(stream)["head"]["e"], "state")
@@ -240,14 +240,14 @@ class RequestTest(Faked):
 
 @unittest.skipUnless(core.available(), "no Chrome here")
 class ServedTest(HomeBase):
-    """A dashboard on the test's home with the Browser installed, its backend a process of its own: its panel's routes
+    """A platform on the test's home with the Browser installed, its backend a process of its own: its panel's routes
     on the app's own origin, as its panel asks them."""
 
     def setUp(self):
         super().setUp()
         self.root = os.path.join(os.path.realpath(self.tmp.name), "site")
         os.makedirs(self.root)
-        self.d = Dashboard(apps=[APP]).within(self)
+        self.d = Platform(apps=[APP]).within(self)
         self.inst = self.d.open("browser", "g", self.root)
         self.base = f"/api/w/g/{self.inst.id}"
 
@@ -256,7 +256,7 @@ class ServedTest(HomeBase):
         self.assertEqual(self.d.app_get("browser", self.inst, "config"),
                          {"key": self.inst.id, "root": self.root, "gatherer": "g"})
         pid = self.d.backend_pid("browser")
-        self.assertNotIn(pid, (None, os.getpid(), self.d.pid))                 # not the dashboard's own, nor the test's
+        self.assertNotIn(pid, (None, os.getpid(), self.d.pid))                 # not the platform's own, nor the test's
 
     def test_only_its_own_panel_may_post_and_an_unknown_browser_is_not_found(self):
         ask = self.d.app_ask
@@ -281,7 +281,7 @@ class ServedTest(HomeBase):
         self.assertEqual(ask("browser", None, "GET", "visited?q=exam")[1], {"pages": []})
         self.assertEqual(ask("browser", None, "POST", "visited", {"forget": "x"}, origin="http://evil.example")[0], 403)
 
-    def test_its_stream_comes_through_the_dashboard_its_frames_whole(self):
+    def test_its_stream_comes_through_the_platform_its_frames_whole(self):
         port = int(self.d.origin("browser").rsplit(":", 1)[1])
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
         conn.request("GET", f"{self.base}/stream?page=pg1&native=1", headers={"Host": f"127.0.0.1:{port}"})
@@ -297,9 +297,9 @@ class ServedTest(HomeBase):
 
     def test_an_older_browser_s_actor_is_adopted(self):
         self.d.close()
-        again = Dashboard(apps=[APP]).within(self)
+        again = Platform(apps=[APP]).within(self)
         again.adopt_actors([{"session_id": "c1", "gatherer": "g", "cwd": self.root,
-                             "role": json.dumps({"browser": KEY})}])            # as the dashboard adopts it as it starts
+                             "role": json.dumps({"browser": KEY})}])            # as the platform adopts it as it starts
         (i,) = [x for x in again.instances("g", "browser") if x.id == KEY]
         self.assertEqual((i.id, again.agents_of(i)), (KEY, ["c1"]))
         self.assertEqual(again.app_get("browser", i, "config"), {"key": KEY, "root": self.root, "gatherer": "g"})

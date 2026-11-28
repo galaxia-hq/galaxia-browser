@@ -118,7 +118,7 @@ class CaptureTest(unittest.TestCase):
 
 @unittest.skipUnless(browser.available(), "no Chrome here")
 class VideoChromeTest(Home):
-    """Against a real Chrome, the dashboard's own: the tab captured and encoded, as a page watching gets it."""
+    """Against a real Chrome, the platform's own: the tab captured and encoded, as a page watching gets it."""
 
     def setUp(self):
         super().setUp()

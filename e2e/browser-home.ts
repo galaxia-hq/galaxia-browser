@@ -110,5 +110,5 @@ export const events = (states: object[], frame: string, retry = 150): Buffer =>
     ),
   ]);
 
-/** The stream's answer: its frames (`events`), as the dashboard sends a backend's Response.stream. */
+/** The stream's answer: its frames (`events`), as the platform sends a backend's Response.stream. */
 export const screen = (body: Buffer) => ({ status: 200, contentType: "application/vnd.galaxia.frames", body });

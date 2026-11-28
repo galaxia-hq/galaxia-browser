@@ -15,7 +15,7 @@
 (async function () {
   "use strict";
 
-  // ---------------------------------------------------------------- helpers (the dashboard page's own, small)
+  // ---------------------------------------------------------------- helpers (the platform page's own, small)
   const el = window.agKit.el;                       // the panels' kit (application_layer/app_kit/js/kit.js)
   const svgEl = (tag, attrs = {}) => {
     const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -52,7 +52,7 @@
   const KEY = MAC ? "⌘" : "Ctrl+";
   const signature = (value) => JSON.stringify(value);
   const clock = (t) => t ? new Date(t * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "–";
-  const ago = agKit.ago;                             // as the dashboard says it (the panels' kit)
+  const ago = agKit.ago;                             // as the platform says it (the panels' kit)
 
   // ---------------------------------------------------------------- Galaxia around it, and its backend
   const galaxia = await Galaxia.connect();
@@ -253,7 +253,7 @@
   // The Browser's stream: its state and screen, as its backend sends them (backend.py's `stream`), each a frame
   // (galaxia.stream): its head (`e` what it is) and its bytes -- a JPEG frame's, a video chunk's, as they are. Joined
   // again `retry` ms after it ends (2 s, unless it said). While the panel is out of sight, it says so (`hidden`), as the
-  // dashboard's page did while its tab was.
+  // platform's page did while its tab was.
   function bwListen(b) {
     if (b.es) return;
     b.seenNow = seen();                                // what joining says: told again only once it changes
@@ -387,7 +387,7 @@
     }
     if (!d) b.dialog.dataset.sig = "";
     b.mine.hidden = st.chrome !== "mine";
-    // nothing to show yet, or why not -- your Chrome asking whether to let the dashboard in, first
+    // nothing to show yet, or why not -- your Chrome asking whether to let the platform in, first
     const err = st.allow ? "" : st.error;
     b.cover.hidden = !!b.framed && !err && !st.allow;
     if (!b.cover.hidden) b.cover.replaceChildren(...[el("div", { text: st.allow ? "Waiting for Chrome. Click Allow in its “Allow remote debugging?” dialog."
@@ -533,7 +533,7 @@
     bwTakeKeys(b, () => { b.addr.focus(); b.addr.select(); });
   }
   // The keys to the panel's own box (`focus`): in the ag app first taken back from the native page, which had them --
-  // the box focused again once that is done, as the dashboard focuses the panel's frame for it, its own focus lost.
+  // the box focused again once that is done, as the platform focuses the panel's frame for it, its own focus lost.
   function bwTakeKeys(b, focus) {
     focus();
     if (NATIVE) galaxia.ui.nativeRelease().then(focus, () => {});
@@ -561,7 +561,7 @@
     return post("tab", { action: "zoom", step, ...(Number.isInteger(i) ? { index: i } : {}) }).catch(bwSay(b));
   }
   // A browser's own keys, as Chrome's (frontend/desktop/src/keys.ts has them for the app's own pages): done on the Browser,
-  // and true; else false, the key the page's (or the dashboard's). Cmd+T, Cmd+W and Cmd+1..9 reach the panel only in
+  // and true; else false, the key the page's (or the platform's). Cmd+T, Cmd+W and Cmd+1..9 reach the panel only in
   // the ag app: an ordinary browser keeps them.
   function bwKey(b, ev) {
     if (ev.isComposing) return false;
@@ -631,7 +631,7 @@
   };
   document.addEventListener("visibilitychange", tellSeen);
   new IntersectionObserver((entries) => { inSight = entries.some((e) => e.isIntersecting); tellSeen(); }).observe(b.stage);
-  // The Browsers' pages shown in the dashboard's theme, as one's own Chrome shows them in the system's (core.py's
+  // The Browsers' pages shown in the platform's theme, as one's own Chrome shows them in the system's (core.py's
   // `set_scheme`): told at the start, on each change of the theme, and when the panel is looked at again (another
   // panel, in another theme, may have told its own meanwhile).
   let scheme = "", theme = "light";
@@ -669,7 +669,7 @@
     const st = b.state || {}, f = b.feed, acts = st.actions || [], last = acts[acts.length - 1] || null;
     const doing = st.next ? { label: `Next: ${st.next.label}` } : st.acting;
     const top = last ? last.i : 0;
-    if (b.seen === undefined || top < b.seen) b.seen = top;            // joined (or the dashboard started again)
+    if (b.seen === undefined || top < b.seen) b.seen = top;            // joined (or the platform started again)
     else if (top > b.seen) {
       b.seen = top;
       // done: where its element was as it acted -- unless that took it to another page (a check that failed: now)
@@ -841,7 +841,7 @@
     st.addEventListener("contextmenu", (ev) => ev.preventDefault());
     st.addEventListener("keydown", (ev) => {
       if (ev.isComposing) return;
-      ev.stopPropagation();                            // the page's keys, not the dashboard's (its Esc, its shortcuts)
+      ev.stopPropagation();                            // the page's keys, not the platform's (its Esc, its shortcuts)
       if (b.mode && ev.key === "Escape") { ev.preventDefault(); return bwMode(b, null); }
       const cmd = ev.metaKey || ev.ctrlKey;
       if (cmd && (ev.key === "v" || ev.key === "V")) { b.pasteMods = bwMods(ev); return; }   // the paste event brings the clipboard
@@ -1222,7 +1222,7 @@
         b.addr.value = at < 0 ? typed : pages[at].url;
         draw();
       } else if (ev.key === "Escape") {
-        ev.preventDefault();                           // (theirs, not the dashboard's: the SDK passes on no Esc taken)
+        ev.preventDefault();                           // (theirs, not the platform's: the SDK passes on no Esc taken)
         b.addr.value = typed;
         close();
       } else if ((ev.key === "Delete" || ev.key === "Backspace") && ev.shiftKey && at >= 0) {
@@ -1252,7 +1252,7 @@
     b.findRun = run;
     input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => run(false, false), 150); });
     input.addEventListener("keydown", (ev) => {
-      ev.stopPropagation();                          // the bar's keys, not the dashboard's
+      ev.stopPropagation();                          // the bar's keys, not the platform's
       if (ev.key === "Enter") { ev.preventDefault(); run(ev.shiftKey, true); }
       else if (ev.key === "Escape") { ev.preventDefault(); bwFindClose(b); }
       else if ((ev.metaKey || ev.ctrlKey) && (ev.key === "f" || ev.key === "F")) { ev.preventDefault(); input.select(); }
@@ -1369,7 +1369,7 @@
   }
 
   // ---------------------------------------------------------------- started
-  // a link clicked in the dashboard, in an agent's pane (the open-url intent): opened here -- in the tab shown, if this
+  // a link clicked in the platform, in an agent's pane (the open-url intent): opened here -- in the tab shown, if this
   // Browser was just opened for it, else in a new tab (backend.py's `open`)
   galaxia.intents.on("open-url", (d) => {
     if (d && d.url) post("open", { url: String(d.url) }).catch(bwSay(b));

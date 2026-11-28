@@ -1,5 +1,5 @@
 """The pages the Browsers went to, for the address bar's suggestions: a Chrome with no window
-(the dashboard's own, headless; a native page of the desktop app's, which keeps no history at all) shows no address bar
+(the platform's own, headless; a native page of the desktop app's, which keeps no history at all) shows no address bar
 of its own, so nothing of its history comes up as the user types. The Browser keeps its own list instead, and the
 panel's address bar suggests from it (backend.py's `visited` route).
 
@@ -7,7 +7,7 @@ One row a page (`visited`, in the app's database): its address, its title, how o
 user typed it or chose it in the address bar (`typed`), and when last. Every page a tab of any Browser of the home goes
 to -- the user's and the agent's alike, as Chrome's own history has them -- shared by every Browser, as the Chrome's
 logins are. Only web pages (http, https), never one with a name and password in its address; at most KEEP, the oldest
-dropped. Started, once, from the dashboard's own Chrome's history, where it has one (`seed`).
+dropped. Started, once, from the platform's own Chrome's history, where it has one (`seed`).
 
 Standard library only."""
 import math
@@ -118,7 +118,7 @@ def suggest(conn: sqlite3.Connection, q: str, n: int = SHOWN, now: Optional[floa
 
 
 def seed(conn: sqlite3.Connection, profile: str) -> int:
-    """The pages in the Chrome profile `profile`'s history (its Default/History: the dashboard's own Chrome's), added to
+    """The pages in the Chrome profile `profile`'s history (its Default/History: the platform's own Chrome's), added to
     those kept -- what is here already wins. How many were. The history is read from a copy: Chrome may have it open."""
     path = os.path.join(profile, "Default", "History")
     if not os.path.isfile(path):

@@ -2,7 +2,7 @@
 // and its stream, scripted -- the test home has no Browser, nor a Chrome to run one. Galaxia's helpers (./galaxia: the
 // test home, `test` with its checks, a panel's faked connection) are linked in by playwright.config.ts.
 import type { FrameLocator, Page, Request, Route } from "@playwright/test";
-import { appOrigin, fakePanelSocket, streamsAsRequests } from "./galaxia/test";
+import { appOrigin, fakePanelSocket } from "./galaxia/test";
 import { CLAUDE, GATHERER, openActor } from "./galaxia/home";
 
 export const KEY = "0123456789abcdef";
@@ -20,21 +20,20 @@ export const answer = (page: Page, what: string, answer: (route: Route, request:
   page.route((url) => asked(url, what), (route) => answer(route, route.request()));
 
 /** The test home's Claude Code actor (CLAUDE) as a Browser's (its session's `role`), the Browser an instance of the
- * app attached to it, the two one task (as the server keeps an app and the agent it started: task_links.py); the home's
- * own stream held back, so it does not replace this one. Every request of its panel's to its backend answered {} unless
- * a test says otherwise (`answer`). */
+ * app attached to it, the two one task (as the server keeps an app and the agent it started: task_links.py); the home
+ * held still from its first, so the server's own does not replace this one. Every request of its panel's to its
+ * backend answered {} unless a test says otherwise (`answer`). */
 export async function browserActors(page: Page) {
   let channel = "";
   const task = () => ({ tasks: [{ id: 99, name: "" }], tasked: { [channel]: 99, [`app:${KEY}`]: 99 } });
-  await page.route("**/api/home", async (route) => {
-    const home = await (await route.fetch()).json();
+  await homeAs(page, (home) => {
     for (const a of home.gatherers.find((g: { name: string }) => g.name === GATHERER).agents)
       if (a.harness === "claude") {
         a.session = { ...(a.session || {}), role: JSON.stringify({ app: "browser", key: KEY }) };
         channel = a.channel;
       }
     home.tasks = { ...(home.tasks || {}), [GATHERER]: task() };
-    await route.fulfill({ json: home });
+    return home;
   });
   await groupAppsAs(page, (got) => {
     got.instances.push({ id: KEY, app: "browser", gatherer: GATHERER, folder: "/work", title: "work", data: {} });
@@ -42,17 +41,32 @@ export async function browserActors(page: Page) {
     got.tasks = task();
     return got;
   });
-  await streamsAsRequests(page);
-  await page.route(
-    (url) => url.pathname === "/api/stream" && url.origin !== appOrigin("browser"),
-    (route) => route.abort(),
-  );
   await page.route(
     (url) => asked(url),
     (route) => route.fulfill({ json: {} }),
   );
   await fakePanelSocket(page, KEY);
 }
+/** A home as a test changes it: JSON, read as it comes. */
+type Home = ReturnType<typeof JSON.parse>;
+/** The home the page follows as `change` makes it, held still from its first, as a load reads it: on the page's own
+ * connection (the system tier's home.watch: Galaxia's shipped pageHomeAs) -- or, a Galaxia from before it ships one
+ * (galaxia/connection.ts), its GET /api/home, its streams held back. */
+async function homeAs(page: Page, change: (home: Home) => Home) {
+  type Connection = { pageHomeAs?: (page: Page, change: (home: Home) => Home, o: { still: boolean }) => Promise<unknown> };
+  const connection = (await import("./galaxia/connection").catch(() => null)) as Connection | null;
+  if (connection?.pageHomeAs) return void (await connection.pageHomeAs(page, change, { still: true }));
+  await page.route("**/api/home", async (route) => {
+    await route.fulfill({ json: change(await (await route.fetch()).json()) });
+  });
+  const galaxia = (await import("./galaxia/test")) as unknown as { streamsAsRequests: (page: Page) => Promise<void> };
+  await galaxia.streamsAsRequests(page);
+  await page.route(
+    (url) => url.pathname === "/api/stream" && url.origin !== appOrigin("browser"),
+    (route) => route.abort(),
+  );
+}
+
 /** A group's apps as the page lists them -- its open instances, the agents attached to each, its tasks -- changed on
  * their way: on the page's own connection (the system tier's apps.list of the group: Galaxia's shipped appsListedAs),
  * or, a Galaxia from before it ships one (galaxia/connection.ts), its GET /api/apps?gatherer=. */

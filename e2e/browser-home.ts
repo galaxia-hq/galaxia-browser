@@ -36,12 +36,11 @@ export async function browserActors(page: Page) {
     home.tasks = { ...(home.tasks || {}), [GATHERER]: task() };
     await route.fulfill({ json: home });
   });
-  await page.route("**/api/apps?gatherer=*", async (route) => {
-    const got = await (await route.fetch()).json();
+  await groupAppsAs(page, (got) => {
     got.instances.push({ id: KEY, app: "browser", gatherer: GATHERER, folder: "/work", title: "work", data: {} });
     got.attached[KEY] = [channel];
     got.tasks = task();
-    await route.fulfill({ json: got });
+    return got;
   });
   await streamsAsRequests(page);
   await page.route(
@@ -54,6 +53,19 @@ export async function browserActors(page: Page) {
   );
   await fakePanelSocket(page, KEY);
 }
+/** A group's apps as the page lists them -- its open instances, the agents attached to each, its tasks -- changed on
+ * their way: on the page's own connection (the system tier's apps.list of the group: Galaxia's shipped appsListedAs),
+ * or, a Galaxia from before it ships one (galaxia/connection.ts), its GET /api/apps?gatherer=. */
+async function groupAppsAs(page: Page, change: (got: Listed) => Listed) {
+  const connection = await import("./galaxia/connection").catch(() => null);
+  if (connection) return connection.appsListedAs(page, (got, group) => (group === undefined ? got : change(got)));
+  await page.route("**/api/apps?gatherer=*", async (route) => {
+    await route.fulfill({ json: change(await (await route.fetch()).json()) });
+  });
+}
+/** A group's apps, as a test changes them: JSON, read as it comes. */
+type Listed = ReturnType<typeof JSON.parse>;
+
 /** The Browser's actor shown -- its row a task's, with its Browser -- the pointer then off the list, so the task's card
  * (live while hovered) does not lie over the panel. */
 export async function openOwn(page: Page) {

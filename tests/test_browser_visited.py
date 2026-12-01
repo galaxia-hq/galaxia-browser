@@ -80,12 +80,12 @@ class SuggestTest(unittest.TestCase):
         return urls(visited.suggest(self.conn, q, now=self.now))
 
     def test_an_address_starting_with_what_is_typed_first_a_site_s_own_page_before_its_others(self):
-        self.visit("https://github.com/ucbepic/actor-gatherer/pulls", "Pull requests", times=5)
+        self.visit("https://github.com/example/project/pulls", "Pull requests", times=5)
         self.visit("https://github.com/", "GitHub")
         self.visit("https://docs.example.com/git-guide", "A git guide", times=9)
         self.visit("https://www.gitlab.com/", "GitLab", ago=60.0)
         self.assertEqual(self.suggest("git"), ["https://github.com/", "https://www.gitlab.com/",
-                                               "https://github.com/ucbepic/actor-gatherer/pulls",
+                                               "https://github.com/example/project/pulls",
                                                "https://docs.example.com/git-guide"])
         self.assertEqual(self.suggest("https://git")[:2], ["https://github.com/", "https://www.gitlab.com/"])
         self.assertEqual(self.suggest("www.gitl"), ["https://www.gitlab.com/"])

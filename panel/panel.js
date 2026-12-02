@@ -180,7 +180,10 @@
   // 250 ms while one is shown (galaxia.ui.nativePlace) -- a panel without one is not woken each frame for nothing.
   // While it is covered the desktop app sends a still picture of it (galaxia.ui.nativeStills), drawn in the screen's
   // own <img>, under what covers it; once it is drawn, the desktop app is told (galaxia.ui.nativeDrawn) and hides the
-  // page, so the panel's own menu shows over its picture.
+  // page, so the panel's own menu shows over its picture. A picture is drawn at its own size, from the screen's top
+  // left -- the page as it was laid out when it was taken -- never stretched to the screen, which may have changed size
+  // since (a window resized while a menu is open): past it, the page's own colour at its bottom right corner, not the
+  // panel's (black in a dark theme), until a picture at the screen's new size comes.
   const NATIVE_GRID = 5;                               // points across and down the screen looked at for something over it
   const native = { target: "", told: "", loop: null, stillAsked: 0 };
   function nativeShow(target) {
@@ -221,15 +224,32 @@
     requestAnimationFrame(tick);
   }
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  // The colour of a picture's bottom right pixel ("": none to be had)
+  function cornerColour(img) {
+    try {
+      const c = el("canvas", { width: 1, height: 1 });
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(img, img.naturalWidth - 1, img.naturalHeight - 1, 1, 1, 0, 0, 1, 1);
+      const [r, gr, bl, a] = g.getImageData(0, 0, 1, 1).data;
+      return a ? `rgb(${r}, ${gr}, ${bl})` : "";
+    } catch {
+      return "";
+    }
+  }
   async function nativeStill(still) {
     const n = ++native.stillAsked;
     if (!still || still.target !== native.target) return;
     const img = b.img;                                 // (the JPEG frames' own: none come in the desktop app)
-    if (!still.url) { img.hidden = true; return; }
+    if (!still.url) { img.hidden = true; b.stage.style.backgroundColor = ""; return; }
     img.src = still.url;
-    Object.assign(img.style, { width: `${b.stage.clientWidth}px`, height: `${b.stage.clientHeight}px` });
     await img.decode().catch(() => {});
     if (n !== native.stillAsked) return;
+    // its pixels over the panel's own (the screen's, the platform's zoom with it): the size it was taken at
+    const dpr = window.devicePixelRatio || 1;
+    const w = img.naturalWidth ? img.naturalWidth / dpr : b.stage.clientWidth;
+    const h = img.naturalHeight ? img.naturalHeight / dpr : b.stage.clientHeight;
+    Object.assign(img.style, { width: `${w}px`, height: `${h}px` });
+    b.stage.style.backgroundColor = cornerColour(img);
     img.hidden = false;
     await nextFrame();                                 // (drawn in this frame, on screen by the next)
     await nextFrame();

@@ -29,8 +29,9 @@ Its panel's requests (its galaxia.request and galaxia.stream):
     GET  config                                the Browser's key, folder and group
     POST input {events}, nav {url | action}, open {url}, resize {width, height, dpr}, hover {x, y}, mode {mode},
          pick {x, y | box}, unpick {id}, dialog {accept, text}, copy {cut}, choose {n, index, value}, find {q, back,
-         again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {i}, tab {action, index, url, to, muted,
-         step}, stop, watch {page, visible}, where {i}
+         again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {n}, tab {action, index, url, to, muted,
+         step}, stop, watch {page, visible}, where {i}, download {action: reveal | cancel {n} | folder | seen | clear}
+         (the bar's list of its downloads: core.py's `Browser.download_begun`)
     POST scheme {scheme}     the platform's theme, light or dark: every Browser's pages shown in it
     GET  logins / POST logins {sites}   the user's Chrome's sites with logins / those copied into the Browsers' Chrome
     GET  visited?q= / POST visited {forget}   the pages to suggest for what is typed in the address bar, {pages: [{url,
@@ -309,7 +310,24 @@ def setup(galaxia) -> "core.Browsers":
 
     @route("POST", "reveal")
     def reveal(here, body):
-        browser(here).reveal(int(body.get("i") or 0))
+        browser(here).reveal(int(body.get("n") or body.get("i") or 0))
+        return {}
+
+    @route("POST", "download")
+    def download(here, body):
+        b, action, n = browser(here), _text(body, "action"), int(body.get("n") or 0)
+        if action == "reveal":
+            b.reveal(n)
+        elif action == "cancel":
+            b.cancel_download(n)
+        elif action == "folder":
+            b.downloads_folder()
+        elif action == "seen":
+            b.downloads_seen()
+        elif action == "clear":
+            return {"cleared": b.downloads_cleared()}
+        else:
+            raise core.BrowserError(f"no such action: {action!r}")
         return {}
 
     @route("POST", "tab")

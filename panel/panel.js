@@ -1,5 +1,5 @@
 // The Browser's panel: a Chrome tab the user and the agent attached to it use together -- its bar (back, forward,
-// reload, the address, Pick, Area, "⋯"), its tabs when it has more than one, and its screen, as Chrome casts it over
+// reload, the address, Pick, Area, its downloads, "⋯"), its tabs when it has more than one, and its screen, as Chrome casts it over
 // the Browser's stream (`listen`), at the panel's own size (`resize`), the page laid out to it. In the desktop app the
 // tab's own native page is laid over the screen instead (galaxia.ui.nativePlace: `bwNative`): the stream sends no
 // screen then. What the user does on the screen -- mouse, wheel, keys, a paste -- goes to the tab as Chrome's own input
@@ -47,7 +47,9 @@
     globe: "M8 2.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11zM2.5 8h11M8 2.5c1.6 1.6 2.3 3.4 2.3 5.5S9.6 11.9 8 13.5M8 2.5C6.4 4.1 5.7 5.9 5.7 8s.7 3.9 2.3 5.5",
     sound: "M3 6.25h2l3-2.5v8.5l-3-2.5H3zM10.5 6a2.5 2.5 0 0 1 0 4M12 4.5a4.5 4.5 0 0 1 0 7",
     muted: "M3 6.25h2l3-2.5v8.5l-3-2.5H3zM10.5 6.5l3 3M13.5 6.5l-3 3",
+    download: "M8 2.75v7M4.75 6.75 8 10l3.25-3.25M3.25 13.25h9.5",
   };
+  const RING = 2 * Math.PI * 13;                     // the downloads button's ring's length (radius 13, in its 30 x 30)
   const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   const KEY = MAC ? "⌘" : "Ctrl+";
   const signature = (value) => JSON.stringify(value);
@@ -119,12 +121,13 @@
   b.pickBtn = btn(ICONS.pointer, "Pick an element to show the agent (Esc to cancel)", () => bwMode(b, bwModeOn(b) === "pick" ? null : "pick"), { "aria-pressed": "false" });
   b.areaBtn = btn(ICONS.area, "Pick an area by dragging over the page (Esc to cancel)", () => bwMode(b, bwModeOn(b) === "area" ? null : "area"), { "aria-pressed": "false" });
   b.moreBtn = btn(ICONS.more, "More", () => moreMenu(), { "aria-haspopup": "menu" });
+  b.dlBtn = bwDownloadsButton(b);
   b.mine = el("span", { class: "mine", hidden: "", text: "Your Chrome",
     title: "Runs in your own Chrome, with your logins and history. The tab is hidden from Chrome's tab strip." });
   b.find = bwFindBar(b);
   b.loadLine = el("div", { class: "bw-load", "aria-hidden": "true" }, el("div"));
-  b.bar = el("div", { class: "bw-bar" }, b.back, b.fwd, b.reload, form, b.find, b.mine, b.pickBtn, b.areaBtn, el("span", { class: "sep" }), b.moreBtn,
-    b.loadLine);
+  b.bar = el("div", { class: "bw-bar" }, b.back, b.fwd, b.reload, form, b.find, b.mine, b.pickBtn, b.areaBtn, el("span", { class: "sep" }),
+    b.dlBtn, b.moreBtn, b.loadLine);
   b.tabList = el("div", { class: "list", role: "tablist", "aria-label": "Tabs" });
   b.tabs = el("div", { class: "bw-tabs" }, b.tabList, b.newTab);
   b.img = el("img", { alt: "" });
@@ -143,11 +146,10 @@
   b.dialog = bwShield(el("div", { class: "dialog", hidden: "" }));   // (its input and buttons its own, not the page's)
   b.tip = el("div", { class: "tip", role: "tooltip", hidden: "" });
   b.chooser = bwShield(el("div", { class: "dialog chooser", hidden: "" }));
-  b.dl = bwShield(el("div", { class: "dl", hidden: "" }));
   b.stage = el("div", { class: "bw-stage", tabindex: "0", "aria-label": "Page" },
     b.img, b.cv, b.acting, b.agentPtr, b.keycap = el("kbd", { class: "keycap", hidden: "", "aria-hidden": "true" }),
     b.scrollCue = el("div", { class: "scroll-cue", hidden: "", "aria-hidden": "true" }),
-    b.dragBox, b.hint, b.tip, b.dl, b.dialog, b.chooser, b.cover);
+    b.dragBox, b.hint, b.tip, b.dialog, b.chooser, b.cover);
   b.picks = el("div", { class: "bw-picks", "aria-label": "Picked in the browser", hidden: "" });
   b.feed = bwFeed(b);
   b.host = document.getElementById("app");
@@ -751,6 +753,7 @@
   document.addEventListener("pointerdown", (ev) => {
     if (b.feedOpen && !b.feed.root.contains(ev.target)) bwFeedOpen(b, false);
     if (b.more && !b.more.contains(ev.target) && ev.target !== b.moreBtn && !b.moreBtn.contains(ev.target)) closeMore();
+    if (b.dlList && !b.dlList.root.contains(ev.target) && !b.dlBtn.contains(ev.target)) bwDlClose(b);
   }, true);
 
   // Pick (an element) and Area (a box): what the pointer does on the screen meanwhile; Esc, or the button again, stops it.
@@ -959,7 +962,6 @@
     }
     return ids;
   }
-  const BW_DL_SHOWN = 8000;    // ms a download done is said in the app, over the page's picture
   function bwUiDraw(b) {
     const st = b.state || {};
     b.stage.style.setProperty("--bw-cursor", st.cursor || "default");
@@ -992,22 +994,8 @@
           el("button", { type: "button", class: "primary", onclick: () => bwChoose(b, c) }, many ? "Choose files…" : "Choose a file…")));
       if (Date.now() - b.userAt < BW_USER_WAIT) bwWhenUp(b, () => bwChoose(b, c));
     }
-    // a download done, from now on: shown in its folder
-    const d = (st.downloads || []).at(-1);
-    if (b.dlSeen === undefined) b.dlSeen = d ? d.i : 0;
-    b.dl.hidden = !d || d.i <= b.dlSeen;
-    if (NATIVE && !b.dl.hidden && b.dlFor !== d.i) {        // in the app it sits over the page's still picture: gone
-      b.dlFor = d.i;                                        // by itself after a while, the page live again
-      setTimeout(() => { if (b.dlSeen < d.i) { b.dlSeen = d.i; b.dl.hidden = true; } }, BW_DL_SHOWN);
-    }
-    if (d && !b.dl.hidden && b.dl.dataset.i !== String(d.i)) {
-      b.dl.dataset.i = String(d.i);
-      b.dl.replaceChildren(el("span", { class: "nm", title: d.name, text: `Downloaded ${d.name}` }),
-        el("button", { type: "button", onclick: () => post("reveal", { i: d.i }).catch(bwSay(b)) },
-          /Mac/.test(navigator.platform) ? "Show in Finder" : "Show in folder"),
-        el("button", { type: "button", class: "x", "aria-label": "Dismiss", title: "Dismiss", text: "×",
-          onclick: () => { b.dlSeen = d.i; b.dl.hidden = true; } }));
-    }
+    // its downloads: the bar's button, and its list if open
+    bwDownloads(b);
   }
   // `open` now, or once the user's mouse button is up, if it is down: a Mac's own menu (a drop-down's list), opened
   // while the button is down, takes its release as a choice -- of the item put under the pointer, the one chosen
@@ -1308,10 +1296,153 @@
       el("button", { type: "button", "aria-label": `Remove ${p.id}`, text: "×", onclick: () => post("unpick", { id: p.id }).catch(bwSay(b)) }))));
   }
 
+  // ---------------------------------------------------------------- its downloads: the bar's button, and its list
+  // The button shows once the Browser has a download (the backend's `downloads`, kept in its database: the latest 50):
+  // a ring round it filling while any runs (going round while a size is unknown), a dot once one has ended that the
+  // list was not opened on since (`seen`, the backend's), a nudge as one begins. Its list, under it as Chrome's: each
+  // download newest first -- its name; its size, or how far it got; its site; when; whose (the user's, or the
+  // agent's action's) -- one done shown in the Finder, opened in the Files app (its link: Galaxia's file viewers),
+  // its path copied, never opened by the app it is of; one running canceled; the folder they go to opened. It lies
+  // over the page: in the desktop app the native page is its still picture meanwhile -- a shade over the screen makes
+  // sure of it (`nativeReport`, as for the address bar's suggestions), a click on it closing the list.
+  function dlBytes(n) {
+    return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB`
+      : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} bytes`;
+  }
+  function bwDownloadsButton(b) {
+    const ring = svgEl("svg", { class: "ring", viewBox: "0 0 30 30", "aria-hidden": "true" });
+    b.dlArc = svgEl("circle", { class: "arc", cx: 15, cy: 15, r: 13, "stroke-dasharray": RING.toFixed(2), "stroke-dashoffset": RING.toFixed(2) });
+    ring.append(svgEl("circle", { class: "track", cx: 15, cy: 15, r: 13 }), b.dlArc);
+    b.dlDot = el("span", { class: "dot", hidden: "", "aria-hidden": "true" });
+    const button = el("button", { type: "button", class: "dl-btn", hidden: "", title: "Downloads", "aria-label": "Downloads",
+      "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => (b.dlList ? bwDlClose(b) : bwDlOpen(b)) },
+    ring, strokeIcon(ICONS.download, 16), b.dlDot);
+    button.addEventListener("animationend", (ev) => { if (ev.animationName === "bw-dl-arrive") button.classList.remove("arrived"); });
+    return button;
+  }
+  function bwDownloads(b) {
+    const ds = (b.state && b.state.downloads) || [];
+    const running = ds.filter((d) => d.state === "running");
+    b.dlBtn.hidden = !ds.length;
+    if (!ds.length && b.dlList) bwDlClose(b);
+    const sized = running.every((d) => d.total > 0);
+    const got = running.reduce((s, d) => s + d.received, 0), all = running.reduce((s, d) => s + d.total, 0);
+    b.dlBtn.classList.toggle("running", running.length > 0);
+    b.dlBtn.classList.toggle("unsized", running.length > 0 && !sized);
+    const part = running.length && sized && all ? Math.min(1, got / all) : 0.25;
+    b.dlArc.setAttribute("stroke-dashoffset", (RING * (1 - part)).toFixed(2));
+    const fresh = ds.some((d) => d.state !== "running" && !d.seen);
+    b.dlDot.hidden = !fresh || !!b.dlList;
+    const label = running.length ? `Downloads: ${running.length} running` : fresh ? "Downloads: new" : "Downloads";
+    if (b.dlBtn.title !== label) { b.dlBtn.title = label; b.dlBtn.setAttribute("aria-label", label); }
+    // one begun since this panel last looked: the button nudged (not on the panel's first state)
+    const top = ds.length ? ds[ds.length - 1].n : 0;
+    if (b.dlTop !== undefined && top > b.dlTop) {
+      b.dlBtn.classList.remove("arrived");
+      void b.dlBtn.offsetWidth;                        // (the animation again, from its start)
+      b.dlBtn.classList.add("arrived");
+    }
+    b.dlTop = top;
+    if (!b.dlList) return;
+    if (fresh && !b.dlSeeing) {                        // the list open: what ended is seen
+      b.dlSeeing = true;
+      post("download", { action: "seen" }).catch(() => {}).finally(() => { b.dlSeeing = false; });
+    }
+    bwDlRows(b, ds);
+  }
+  function bwDlOpen(b) {
+    closeMore();
+    const rows = el("div", { class: "rows" });
+    const clear = el("button", { type: "button", class: "lnk", title: "Take the finished ones off the list. Their files stay.",
+      onclick: () => post("download", { action: "clear" }).catch(bwSay(b)) }, "Clear list");
+    const m = bwShield(el("div", { class: "bw-menu bw-dl-menu", role: "dialog", "aria-label": "Downloads", tabindex: "-1" },
+      el("div", { class: "head", text: "Downloads" }), rows,
+      el("div", { class: "foot" }, el("button", { type: "button", class: "lnk",
+        onclick: () => post("download", { action: "folder" }).catch(bwSay(b)) }, "Open downloads folder"), clear)));
+    m.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      bwDlClose(b);
+      b.dlBtn.focus();
+    });
+    const shade = bwShield(el("div", { class: "dl-shade" }));
+    if (NATIVE) b.stage.append(shade);
+    b.host.append(m);
+    b.dlList = { root: m, rows, clear, shade, kept: new Map() };
+    const top = Math.round(b.dlBtn.getBoundingClientRect().bottom + 4);
+    m.style.top = `${top}px`;
+    m.style.maxHeight = `${Math.max(160, b.host.clientHeight - top - 8)}px`;   // (the panel's height below the button)
+    b.dlBtn.setAttribute("aria-expanded", "true");
+    bwDownloads(b);
+    m.focus({ preventScroll: true });
+  }
+  function bwDlClose(b) {
+    if (!b.dlList) return;
+    b.dlList.root.remove();
+    b.dlList.shade.remove();
+    b.dlList = null;
+    b.dlBtn.setAttribute("aria-expanded", "false");
+    bwDownloads(b);
+  }
+  // The list's rows, newest first, each kept by its download (`n`) and changed in place: a Cancel pressed while its
+  // progress comes is not taken from under the pointer.
+  function bwDlRows(b, ds) {
+    const L = b.dlList;
+    for (const [n, r] of L.kept) if (!ds.some((d) => d.n === n)) { r.root.remove(); L.kept.delete(n); }
+    [...ds].reverse().forEach((d, i) => {
+      let r = L.kept.get(d.n);
+      if (!r) L.kept.set(d.n, (r = bwDlRow(b)));
+      r.update(d);
+      if (L.rows.children[i] !== r.root) L.rows.insertBefore(r.root, L.rows.children[i] || null);
+    });
+    L.clear.disabled = !ds.some((d) => d.state !== "running");
+  }
+  function bwDlRow(b) {
+    const nm = el("div", { class: "nm" }), meta = el("div", { class: "meta" }), fill = el("i"), acts = el("div", { class: "acts" });
+    const bar = el("div", { class: "bar", hidden: "" }, fill);
+    const root = el("div", { class: "row", role: "group" }, el("span", { class: "ic" }, strokeIcon(ICONS.file, 18)),
+      el("div", { class: "body" }, nm, meta, bar, acts));
+    const act = (label, run) => el("button", { type: "button", class: "lnk", onclick: run }, label);
+    const ask = (body) => () => post("download", body).catch(bwSay(b));
+    let shownActs = "";
+    return {
+      root,
+      update(d) {
+        root.className = `row ${d.state}${d.gone ? " gone" : ""}`;
+        root.setAttribute("aria-label", d.name);
+        nm.textContent = d.name;
+        nm.title = d.path || d.name;
+        const said = d.state === "running" ? (d.total ? `${dlBytes(d.received)} of ${dlBytes(d.total)}` : dlBytes(d.received))
+          : d.state === "done" ? (d.gone ? "File deleted" : dlBytes(d.total || d.received))
+            : d.state === "canceled" ? "Canceled" : "Failed";
+        meta.textContent = [said, d.site, d.state === "running" ? "" : ago(d.ended || d.started),
+          d.by === "agent" ? "by the agent" : "by you"].filter(Boolean).join(" · ");
+        bar.hidden = d.state !== "running";
+        bar.classList.toggle("unsized", !d.total);
+        fill.style.width = d.total ? `${Math.min(100, (100 * d.received) / d.total).toFixed(1)}%` : "";
+        const which = `${d.state} ${d.gone}`;
+        if (which === shownActs) return;
+        shownActs = which;
+        acts.replaceChildren(...(d.state === "running" ? [act("Cancel", ask({ action: "cancel", n: d.n }))]
+          : d.state === "done" && !d.gone ? [act(MAC ? "Show in Finder" : "Show in folder", ask({ action: "reveal", n: d.n })),
+            act("Open in Files", () => bwOpenInFiles(b, d.path)),
+            act("Copy path", () => navigator.clipboard.writeText(d.path).then(() => say("Copied the path")).catch(bwSay(b)))]
+            : []));
+      },
+    };
+  }
+  // A download's file opened in the Files app -- its link (the Files app's file/<path...>), one open shown, else a new
+  // one -- and the list closed.
+  function bwOpenInFiles(b, path) {
+    const href = `ag://files/file/${path.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/")}`;
+    galaxia.ui.link(href).then(() => bwDlClose(b), bwSay(b));
+  }
+
   // ---------------------------------------------------------------- "⋯": the logins of the user's Chrome, imported
   function closeMore() { if (b.more) { b.more.remove(); b.more = null; } }
   function moreMenu() {
     if (b.more) return closeMore();
+    bwDlClose(b);
     const st = b.state || {}, mine = st.chrome === "mine", tab = (st.tabs || [])[st.active];
     const item = (label, kb, run, extra = {}) => el("button", { type: "button", role: "menuitem", onclick: () => { closeMore(); run(); }, ...extra },
       el("span", { text: label }), kb ? el("span", { class: "kb", text: kb }) : null);

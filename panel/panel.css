@@ -223,13 +223,52 @@ body { background: var(--surface); color: var(--ink); font: 13px/1.4 system-ui, 
 .bw-menu hr { border: 0; border-top: 1px solid var(--ring); margin: 4px 2px; }
 .bw-menu.field { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px; }
 .bw-menu.field button { width: auto; color: #2563EB; }
-.bw-stage .dl { position: absolute; right: 10px; bottom: 10px; z-index: 3; display: flex; align-items: center; gap: 2px;
-  max-width: calc(100% - 20px); box-sizing: border-box; padding: 4px 4px 4px 12px; border-radius: 8px; background: var(--surface);
-  color: var(--ink); border: 1px solid var(--grid); box-shadow: 0 4px 16px rgba(0, 0, 0, .18); font-size: 12.5px; cursor: default; }
-.bw-stage .dl .nm { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
-.bw-stage .dl button { flex: none; border: 0; background: none; color: #2563EB; font: inherit; padding: 3px 8px; border-radius: 5px; cursor: pointer; }
-.bw-stage .dl button:hover { background: var(--wash); }
-.bw-stage .dl .x { color: var(--muted); padding: 3px 6px; }
+/* its downloads (bwDownloads): the bar's button -- a ring filling round it while one runs (going round, a size unknown),
+   a dot for one ended unseen, a nudge as one begins -- and its list under it, newest first */
+.bw-bar .dl-btn { position: relative; }
+.bw-bar .dl-btn.running, .bw-bar .dl-btn:has(.dot:not([hidden])), .bw-bar .dl-btn[aria-expanded="true"] { color: var(--s1, #2563EB); }
+.bw-bar .dl-btn .ring { position: absolute; inset: 0; width: 30px; height: 30px; transform: rotate(-90deg); pointer-events: none; display: none; }
+.bw-bar .dl-btn.running .ring { display: block; }
+.bw-bar .dl-btn .ring circle { fill: none; stroke-width: 2; }
+.bw-bar .dl-btn .ring .track { stroke: var(--grid); }
+.bw-bar .dl-btn .ring .arc { stroke: var(--s1, #2563EB); stroke-linecap: round; transition: stroke-dashoffset .25s linear; }
+.bw-bar .dl-btn.unsized .ring { animation: bw-dl-spin 1.1s linear infinite; }
+@keyframes bw-dl-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+.bw-bar .dl-btn .dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--s1, #2563EB);
+  box-shadow: 0 0 0 1.5px var(--surface); }
+.bw-bar .dl-btn.running .dot { visibility: hidden; }           /* (the ring says enough while one runs) */
+.bw-bar .dl-btn.arrived > svg:not(.ring) { animation: bw-dl-arrive .7s ease-out; }
+@keyframes bw-dl-arrive { 0% { transform: translateY(-5px); opacity: .2; } 55% { transform: translateY(1.5px); opacity: 1; }
+  100% { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .bw-bar .dl-btn.arrived > svg, .bw-bar .dl-btn.unsized .ring { animation: none; }
+}
+.bw-dl-menu { right: 8px; z-index: 9; width: 340px; max-width: calc(100% - 16px); max-height: none; display: flex; flex-direction: column;
+  padding: 0; overflow: hidden; outline: none; }
+.bw-dl-menu .head { flex: none; padding: 9px 14px 6px; font-weight: 600; font-size: 13px; }
+.bw-dl-menu .rows { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 4px; }
+.bw-dl-menu .row { display: flex; gap: 10px; padding: 7px 10px; border-radius: 6px; }
+.bw-dl-menu .row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.bw-dl-menu .row .ic { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px;
+  background: color-mix(in srgb, var(--s1, #2563EB) 10%, transparent); color: var(--s1, #2563EB); margin-top: 1px; }
+.bw-dl-menu .row.canceled .ic, .bw-dl-menu .row.failed .ic, .bw-dl-menu .row.gone .ic { background: var(--wash); color: var(--muted); }
+.bw-dl-menu .row .body { flex: 1 1 auto; min-width: 0; }
+.bw-dl-menu .row .nm { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.bw-dl-menu .row.canceled .nm, .bw-dl-menu .row.failed .nm, .bw-dl-menu .row.gone .nm { color: var(--muted); text-decoration: line-through; }
+.bw-dl-menu .row .meta { color: var(--muted); font-size: 11.5px; margin-top: 1px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums; }
+.bw-dl-menu .row.failed .meta { color: var(--critical); }
+.bw-dl-menu .row .bar { height: 4px; margin: 5px 0 2px; border-radius: 2px; background: var(--grid); overflow: hidden; }
+.bw-dl-menu .row .bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--s1, #2563EB); transition: width .25s linear; }
+.bw-dl-menu .row .bar.unsized i { width: 30%; animation: bw-dl-slide 1.2s ease-in-out infinite; }
+@keyframes bw-dl-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+.bw-dl-menu .row .acts { display: flex; flex-wrap: wrap; gap: 0 2px; margin: 2px 0 0 -6px; }
+.bw-dl-menu .row .acts:empty { display: none; }
+.bw-dl-menu button.lnk { display: inline-block; width: auto; padding: 2px 6px; color: var(--s1, #2563EB); font-size: 12px; border-radius: 4px; cursor: pointer; }
+.bw-dl-menu .foot { flex: none; display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px 8px;
+  border-top: 1px solid var(--ring); margin-top: 4px; }
+.bw-dl-menu .foot button.lnk { font-size: 12.5px; }
+.bw-stage .dl-shade { position: absolute; inset: 0; z-index: 5; }
 .bw-bar .bw-find { flex: none; display: flex; align-items: center; gap: 1px; margin: 0 2px; padding: 0 2px 0 10px;
   border: 1px solid var(--grid); border-radius: 999px; background: var(--page); }
 .bw-bar .bw-find input { width: 140px; flex: none; border: 0; border-radius: 0; background: none; padding: 3px 0; outline: none;

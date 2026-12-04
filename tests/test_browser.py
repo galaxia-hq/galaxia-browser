@@ -250,6 +250,114 @@ class ShortcutKeyTest(unittest.TestCase):
             self.assertEqual(browser._for_chrome(2), 2)
 
 
+class DownloadsTest(Home):
+    """A Browser's downloads as Chrome (or the desktop app, as Chrome would) tells them, no Chrome running: listed with
+    their progress, whose they are, kept in the app's database (the latest DOWNLOADS_KEPT), and their ends told its
+    agent."""
+
+    def setUp(self):
+        super().setUp()
+        self.bs = self.browsers()
+        self.addCleanup(self.bs.close)
+        self.key = self.bs.keep(secrets.token_hex(8), self.root, "g")["key"]
+        self.b = self.bs.get(self.key)
+
+    def begin(self, guid: str, name: str, url: str = "https://www.example.org/files/x") -> None:
+        self.bs.event("Browser.downloadWillBegin", {"guid": guid, "suggestedFilename": name, "url": url,
+                                                    "frameId": "no tab's"}, None)
+
+    def moved(self, guid: str, state: str, **more) -> None:
+        self.bs.event("Browser.downloadProgress", {"guid": guid, "state": state, **more}, None)
+
+    def shown(self) -> list:
+        return self.b.state()["downloads"]
+
+    def test_progress_its_end_and_what_its_agent_is_told(self):
+        self.begin("g1", "report.pdf")
+        [d] = self.shown()
+        self.assertEqual({k: d[k] for k in ("name", "site", "by", "state", "received", "total", "gone")},
+                         {"name": "report.pdf", "site": "example.org", "by": "user", "state": "running", "received": 0,
+                          "total": 0, "gone": False})
+        self.moved("g1", "inProgress", receivedBytes=300, totalBytes=1200)
+        self.assertEqual((self.shown()[0]["received"], self.shown()[0]["total"]), (300, 1200))
+        path = os.path.join(browser.downloads_dir(), "report.pdf")
+        os.makedirs(browser.downloads_dir(), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(b"x" * 1200)
+        self.moved("g1", "completed", filePath=path)
+        d = self.shown()[0]
+        self.assertEqual((d["state"], d["path"], d["received"], d["total"]), ("done", path, 1200, 1200))
+        self.assertIsNotNone(d["ended"])
+        self.moved("g1", "inProgress", receivedBytes=5, totalBytes=9)   # late word of one over: nothing
+        self.assertEqual(self.shown()[0]["received"], 1200)
+        self.begin("g2", "data.zip", "blob:https://app.example.com/1f2e")
+        self.moved("g2", "canceled")
+        self.begin("g3", "video.mp4", "data:video/mp4,xx")
+        self.moved("g3", "canceled", interrupted=True)
+        self.assertEqual([(d["name"], d["state"], d["site"]) for d in self.shown()],
+                         [("report.pdf", "done", "example.org"), ("data.zip", "canceled", "app.example.com"),
+                          ("video.mp4", "failed", "")])
+        told = self.told(self.b)
+        self.assertIn(f"downloads: report.pdf finished, saved to {path}; data.zip was canceled; "
+                      "video.mp4 failed before it finished", told)
+        self.assertNotIn("\nthe user:", told)                            # (not said to be the user's doing)
+
+    def test_the_agent_s_download_is_said_to_be_its(self):
+        with mock.patch.object(self.b, "_acting_now", return_value=True):
+            self.begin("g1", "a.csv")
+        self.assertEqual(self.shown()[0]["by"], "agent")
+
+    def test_one_whose_beginning_was_not_seen_is_listed_as_it_ends(self):
+        self.moved("g9", "completed", filePath="/nowhere/old.txt")
+        d = self.shown()[0]
+        self.assertEqual((d["name"], d["state"], d["gone"]), ("old.txt", "done", True))   # (its file not there)
+
+    def test_kept_the_latest_and_one_left_running_failed_after(self):
+        with mock.patch.object(browser, "DOWNLOADS_KEPT", 3):
+            for i in range(5):
+                self.begin(f"g{i}", f"f{i}.txt")
+            self.moved("g4", "completed", filePath="/nowhere/f4.txt")
+            self.assertEqual([d["name"] for d in self.shown()], ["f2.txt", "f3.txt", "f4.txt"])
+            kept = browser._downloads_of(self.key, {"g3"})       # (g3 still under way; g2's process gone)
+        self.assertEqual([(d["name"], d["state"]) for d in kept],
+                         [("f2.txt", "failed"), ("f3.txt", "running"), ("f4.txt", "done")])
+        self.assertEqual([d["n"] for d in kept], sorted(d["n"] for d in kept))
+
+    def test_seen_cleared_and_a_chrome_gone(self):
+        self.begin("g1", "one.txt")
+        self.moved("g1", "completed", filePath="/nowhere/one.txt")
+        self.begin("g2", "two.txt")
+        self.assertEqual([d["seen"] for d in self.shown()], [0, 0])
+        self.b.downloads_seen()
+        self.assertEqual([d["seen"] for d in self.shown()], [1, 0])         # (the one running: not over yet)
+        self.assertEqual(self.b.downloads_cleared(), 1)
+        self.assertEqual([d["name"] for d in self.shown()], ["two.txt"])
+        self.bs.chrome_gone()
+        self.assertEqual(self.shown()[0]["state"], "failed")
+
+    def test_cancel_asks_chrome(self):
+        self.begin("g1", "big.iso")
+        n = self.shown()[0]["n"]
+        with mock.patch.object(self.bs.chrome, "conn", None), self.assertRaises(browser.BrowserError):
+            self.b.cancel_download(n)
+        conn = mock.Mock()
+        with mock.patch.object(self.bs.chrome, "conn", conn):
+            self.b.cancel_download(n)
+        conn.call.assert_called_once_with("Browser.cancelDownload", {"guid": "g1"})
+        with self.assertRaises(browser.BrowserError):
+            self.b.cancel_download(n + 1)
+
+    def test_its_progress_given_its_view_at_most_every_so_often(self):
+        self.begin("g1", "big.iso")
+        with mock.patch.object(self.b, "_publish") as published:
+            for i in range(20):
+                self.moved("g1", "inProgress", receivedBytes=i, totalBytes=100)
+            self.assertLessEqual(published.call_count, 2)
+            time.sleep(browser.DOWNLOAD_SAID + 0.15)
+            self.assertLessEqual(published.call_count, 3)
+        self.assertEqual(self.shown()[0]["received"], 19)
+
+
 class MineTest(Home):
     """Which Chrome: the platform's own, or the user's ("mine"), found by the port its DevToolsActivePort names."""
 
@@ -988,17 +1096,63 @@ class ChromeTest(ChromeBase):
         with mock.patch.object(browser, "MAX_UPLOAD", 1), self.assertRaises(browser.BrowserError):
             self.b.upload("big.bin", base64.b64encode(b"too big").decode())
 
-    def test_a_download_done_is_told(self):
+    def test_a_download_done_is_listed_kept_and_told(self):
         self.widgets()
         self.click_at(self.at("dl"))
-        self.assertTrue(self.until(lambda: self.b.state()["downloads"], 5))
-        d = self.b.downloads[-1]
-        self.assertEqual(self.b.state()["downloads"], [{"i": d["i"], "name": "hello.txt"}])
-        with open(d["path"]) as fh:
+        self.assertTrue(self.until(lambda: [d for d in self.b.state()["downloads"] if d["state"] == "done"], 5))
+        shown = self.b.state()["downloads"][-1]
+        self.assertEqual({k: shown[k] for k in ("name", "state", "by", "received", "total", "seen", "gone")},
+                         {"name": "hello.txt", "state": "done", "by": "user", "received": 2, "total": 2, "seen": 0,
+                          "gone": False})
+        with open(shown["path"]) as fh:
             self.assertEqual(fh.read(), "hi")
-        self.assertIn(f"a download finished: {d['path']}", self.b.log)
+        self.assertIn(f"downloads: hello.txt finished, saved to {shown['path']}", self.told(self.b))
+        self.assertNotIn("a download finished", " ".join(self.b.log))       # (not the user's doing, said as theirs)
+        self.assertEqual([d["name"] for d in browser._downloads_of(self.key, set())], ["hello.txt"])   # kept
         with self.assertRaises(browser.BrowserError):
-            self.b.reveal(d["i"] + 100)
+            self.b.reveal(shown["n"] + 100)
+        with self.assertRaises(browser.BrowserError):                       # over already
+            self.b.cancel_download(shown["n"])
+        self.b.downloads_seen()
+        self.assertEqual(self.b.state()["downloads"][-1]["seen"], 1)
+        os.remove(shown["path"])
+        self.assertTrue(self.b.state()["downloads"][-1]["gone"])
+        self.assertEqual(self.b.downloads_cleared(), 1)
+        self.assertEqual(self.b.state()["downloads"], [])
+        self.assertEqual(browser._downloads_of(self.key, set()), [])
+
+    def test_a_running_download_is_canceled(self):
+        """A download whose site sends it slowly: its progress listed, and Cancel stops it -- Chrome says so."""
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", 'attachment; filename="big.bin"')
+                self.send_header("Content-Length", str(10_000_000))
+                self.end_headers()
+                try:
+                    for _ in range(200):
+                        self.wfile.write(b"x" * 10_000)
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        said = self.text("navigate", url=f"http://127.0.0.1:{server.server_port}/big.bin")
+        self.assertIn("is a file to download, not a page", said)            # (not "did not open: net::ERR_ABORTED")
+        running = lambda: [d for d in self.b.state()["downloads"] if d["state"] == "running" and d["received"] > 0]
+        self.assertTrue(self.until(running, 10))
+        d = running()[0]
+        self.assertEqual((d["name"], d["total"], d["site"], d["by"]), ("big.bin", 10_000_000, "127.0.0.1", "agent"))
+        self.b.cancel_download(d["n"])
+        self.assertTrue(self.until(lambda: self.b.state()["downloads"][-1]["state"] == "canceled", 5))
+        self.assertIn("downloads: big.bin was canceled", self.told(self.b))
     def test_copy_cut_and_paste_are_the_page_s_own_through_its_clipboard(self):
         """Cmd+C, X and V as the page would have them: its copy and paste handlers run (Google Docs has no selection
         to read); what a copy put on Chrome's clipboard comes back for the user's, and a paste is put there first."""

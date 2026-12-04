@@ -464,3 +464,113 @@ test("the address bar suggests pages opened before: Down to one puts it in the b
   await addr.press("Enter");
   await expect.poll(() => opened.at(-1)).toBe("τ²-Bench: Evaluating Conversational Agents");
 });
+
+/** A download as the Browser's state lists it (core.py's `_downloads_shown`): done two minutes ago, seen, the user's. */
+const download = (n: number, over: object = {}) => ({
+  n,
+  name: `file${n}.pdf`,
+  path: `/data/downloads/file${n}.pdf`,
+  site: "example.com",
+  by: "user",
+  state: "done",
+  received: 60_000,
+  total: 60_000,
+  started: NOW - 125,
+  ended: NOW - 120,
+  seen: 1,
+  gone: false,
+  ...over,
+});
+
+test("its downloads: a button once there is one, its list under it newest first, and what each one can do", async ({
+  page,
+}) => {
+  await browserActors(page);
+  let joins = 0;
+  await answer(page, "stream", (route) => {
+    joins += 1;
+    const downloads =
+      joins === 1
+        ? []
+        : [
+            download(1, { name: "gone.pdf", gone: true }),
+            download(2, { name: "report (2).pdf", path: "/data/downloads/report (2).pdf", by: "agent", seen: 0 }),
+            download(3, { name: "data.zip", state: "running", received: 2_500_000, total: 10_000_000, ended: null, seen: 0 }),
+            download(4, { name: "old.txt", state: "canceled", site: "files.example.org" }),
+          ];
+    return route.fulfill(screen(events([{ downloads }], "", joins === 1 ? 300 : 60_000)));
+  });
+  const asked: object[] = [];
+  await answer(page, "download", async (route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({ json: {} });
+  });
+  await openOwn(page);
+  const p = panel(page),
+    button = p.locator(".bw-bar .dl-btn");
+  // none yet: no button; then one running and one done unseen -- its ring a quarter filled, its dot (for the one
+  // unseen) left for once none runs: the ring says enough meanwhile
+  await expect(p.locator(".bw-feed .line")).toBeVisible();
+  await expect(button).toBeHidden();
+  await expect(button).toBeVisible();
+  await expect(button).toHaveAttribute("title", "Downloads: 1 running");
+  await expect(button).toHaveClass(/\brunning\b/);
+  await expect(button.locator(".dot")).not.toHaveAttribute("hidden");
+  await expect(button.locator(".dot")).toBeHidden();
+  await expect(button.locator(".arc")).toHaveAttribute("stroke-dashoffset", (2 * Math.PI * 13 * 0.75).toFixed(2));
+  // its list: newest first, each its size or how far it got, its site, when, whose; opened, what ended is seen
+  await button.click();
+  const list = p.getByRole("dialog", { name: "Downloads" }),
+    rows = list.locator(".row");
+  await expect(rows.locator(".nm")).toHaveText(["old.txt", "data.zip", "report (2).pdf", "gone.pdf"]);
+  await expect(rows.locator(".meta")).toHaveText([
+    "Canceled · files.example.org · 2m ago · by you",
+    "2.5 MB of 10.0 MB · example.com · by you",
+    "60 KB · example.com · 2m ago · by the agent",
+    "File deleted · example.com · 2m ago · by you",
+  ]);
+  await expect(rows.nth(1).locator(".bar i")).toHaveAttribute("style", /width: 25(\.0)?%/);
+  await expect.poll(() => asked).toContainEqual({ action: "seen" });
+  await expect(button.locator(".dot")).toHaveAttribute("hidden", "");
+  // what each can do: one running canceled; one done shown in its folder; none for one canceled or deleted
+  await expect(rows.nth(0).locator(".acts button")).toHaveCount(0);
+  await expect(rows.nth(3).locator(".acts button")).toHaveCount(0);
+  await expect(rows.nth(2).locator(".acts button")).toHaveText([/^Show in (Finder|folder)$/, "Open in Files", "Copy path"]);
+  await rows.nth(1).getByRole("button", { name: "Cancel" }).click();
+  await rows.nth(2).getByRole("button", { name: /^Show in/ }).click();
+  await list.getByRole("button", { name: "Open downloads folder" }).click();
+  await list.getByRole("button", { name: "Clear list" }).click();
+  await expect
+    .poll(() => asked.filter((a) => (a as { action: string }).action !== "seen"))
+    .toEqual([{ action: "cancel", n: 3 }, { action: "reveal", n: 2 }, { action: "folder" }, { action: "clear" }]);
+  // Esc puts it away, as the button again does
+  await list.press("Escape");
+  await expect(list).toBeHidden();
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.click();
+  await expect(list).toBeVisible();
+  await button.click();
+  await expect(list).toBeHidden();
+});
+
+test("in the desktop app the downloads list covers the native page -- its still picture under it -- and a click there closes it", async ({
+  page,
+}) => {
+  const desktop = await desktopApp(page);
+  await browserActors(page);
+  const tab = { title: "Invoices", url: "https://example.com/invoices", loading: false, target: "T1" };
+  await answer(page, "stream", (route) =>
+    route.fulfill(screen(events([{ actions: [], tabs: [tab], downloads: [download(1)] }], "", 60000))),
+  );
+  await openOwn(page);
+  const last = async () => (await desktop.stages())[0] || null;
+  await expect.poll(async () => (await last())?.covered).toBe(false);
+  const p = panel(page),
+    list = p.getByRole("dialog", { name: "Downloads" });
+  await p.locator(".bw-bar .dl-btn").click();
+  await expect(list).toBeVisible();
+  await expect.poll(async () => (await last())?.covered).toBe(true);
+  await p.locator(".bw-stage .dl-shade").click({ position: { x: 40, y: 200 } });
+  await expect(list).toBeHidden();
+  await expect.poll(async () => (await last())?.covered).toBe(false);
+});

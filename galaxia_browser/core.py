@@ -46,7 +46,8 @@ What each piece is:
                           to draw (a list or picker in the user's own Chrome: `choose` sets what they chose); a file
                           chooser the page opens (`chooser`): the user's own, the files sent here (`upload`) and given
                           it (`chosen`); files dropped on the view, dropped on the page (`drop`); text found
-                          (`find`); a download done, shown in its folder (`reveal`)
+                          (`find`); its downloads, listed in the bar as they go (`download_begun`, kept in the app's
+                          database), one done shown in its folder (`reveal`), one running canceled
     what the user points  `pick`: an element (the one under a click, its tag, text, CSS path, HTML, styles, role and name,
     at                    and a picture of it) or an area (a picture of it, its text): p1, p2, ... a ref the tools take
     the agent's tools     `TOOLS`: snapshot, click, type, press, select, hover, scroll, navigate, back, forward,
@@ -137,7 +138,8 @@ UI_WORLD = "ag-ui"          # the world UI_JS runs in, in each of a tab's pages:
 UI_BINDING = "__galaxiaUISay"    # how it tells the platform (Runtime.addBinding, in that world only)
 UPLOAD_KEEP = 86400.0       # seconds a file the user gave a page is kept (the page reads it when it sends it, later)
 MAX_UPLOAD = 22_000_000     # the largest file the user gives a page through the view (sent as base64, in JSON)
-DOWNLOADS_SHOWN = 5         # the downloads done the view is told of, the latest
+DOWNLOADS_KEPT = 50         # the downloads a Browser keeps listed (its `downloads` rows), the latest
+DOWNLOAD_SAID = 0.25        # the least seconds between two states given its view for a download's progress alone
 #: navigator.webdriver false in ag's own Chrome. Started for automation (headless, a DevTools pipe), Chrome says so to
 #: every page, and Google's sign-in refuses it -- "Couldn't sign you in: This browser or app may not be secure", a
 #: personal account's sign-in, Figma's "Continue with Google" -- while the same Chrome without it signs in. The user's
@@ -181,7 +183,29 @@ CREATE TABLE IF NOT EXISTS browser (
     tabs        TEXT NOT NULL DEFAULT '[]',
     active      INTEGER NOT NULL DEFAULT 0,
     named       INTEGER NOT NULL DEFAULT 0
+);
+-- A Browser's downloads, the latest DOWNLOADS_KEPT (`Browser.download_begun`): `guid` Chrome's (the desktop app's), one
+-- row per Browser it was told to; `by` "user" or "agent" (whose action it came of); `state` "running", "done",
+-- "canceled" or "failed"; `received`/`total` bytes (total 0: not known); `seen` once the user opened the list after.
+CREATE TABLE IF NOT EXISTS downloads (
+    n           INTEGER PRIMARY KEY AUTOINCREMENT,
+    key         TEXT NOT NULL,
+    guid        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    path        TEXT NOT NULL DEFAULT '',
+    url         TEXT NOT NULL DEFAULT '',
+    site        TEXT NOT NULL DEFAULT '',
+    by          TEXT NOT NULL DEFAULT 'user',
+    state       TEXT NOT NULL DEFAULT 'running',
+    received    INTEGER NOT NULL DEFAULT 0,
+    total       INTEGER NOT NULL DEFAULT 0,
+    started     REAL NOT NULL,
+    ended       REAL,
+    seen        INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (key, guid)
 )"""
+DOWNLOAD_FIELDS = ("n", "guid", "name", "path", "url", "site", "by", "state", "received", "total", "started", "ended",
+                   "seen")
 
 
 class BrowserError(ValueError):
@@ -190,6 +214,11 @@ class BrowserError(ValueError):
     def __init__(self, text: str, status: int = 400):
         super().__init__(text)
         self.status = status
+
+
+class Downloading(str):
+    """An address `Browser.navigate` went to that is a file to download, not a page (its tab stays where it was): the
+    address, as any navigation's answer is."""
 
 
 def _result(text: str, error: bool = False) -> dict:
@@ -354,6 +383,62 @@ def profile_dir() -> str:
 def downloads_dir() -> str:
     """Where its pages' downloads go -- the desktop app's too (frontend/desktop/src/main.ts's `downloads`)."""
     return os.path.join(DATA, "downloads")
+
+
+def _kept(job: Callable[[sqlite3.Connection], Any]) -> Any:
+    """`job` on the app's database (`in_db`), for what a Browser keeps of its downloads: None if the database
+    refuses -- the list in memory goes on, Chrome's events (whose thread this may be) unharmed."""
+    try:
+        return in_db(job)
+    except sqlite3.Error:
+        return None
+
+
+def _downloads_of(key: str, going: set) -> List[dict]:
+    """Browser `key`'s downloads kept, the latest DOWNLOADS_KEPT, oldest first. One kept running whose guid is not
+    `going` (Chrome's downloads under way) failed: the process it ran in is gone, and none will say it ended."""
+    def job(conn: sqlite3.Connection) -> List[dict]:
+        rows = [dict(r) for r in conn.execute(f"SELECT {', '.join(DOWNLOAD_FIELDS)} FROM downloads WHERE key = ? "
+                                              "ORDER BY n DESC LIMIT ?", (key, DOWNLOADS_KEPT))]
+        now = time.time()
+        for r in rows:
+            if r["state"] == "running" and r["guid"] not in going:
+                r["state"], r["ended"] = "failed", now
+                conn.execute("UPDATE downloads SET state = 'failed', ended = ? WHERE n = ?", (now, r["n"]))
+        return rows[::-1]
+    return _kept(job) or []
+
+
+def _whole(x: Any) -> int:
+    """A count Chrome gives (bytes): 0 if none, or not a number."""
+    try:
+        return max(0, int(float(x)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _download_site(url: str, page: str) -> str:
+    """The site a download is said to come from: its address's host ("www." left off), else -- a data: one, or a blob:
+    one with no host (a page's own) -- the page's it came from."""
+    for u in (url[len("blob:"):] if url.startswith("blob:") else url, page):
+        host = (urllib.parse.urlsplit(u).hostname or "").lower()
+        if host:
+            return host[len("www."):] if host.startswith("www.") else host
+    return ""
+
+
+def _shown_in_files(path: str, select: bool) -> None:
+    """`path` shown in the Finder -- picked in its folder (`select`), else the folder it is opened -- or the desktop's
+    file manager (its folder). Never opened by the app it is of."""
+    if sys.platform == "darwin":
+        cmd = ["open", "-R", path] if select else ["open", path]
+    else:
+        cmd = ["xdg-open", os.path.dirname(path) if select else path]
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as exc:
+        raise BrowserError(f"it could not be shown: {exc}") from None
 
 
 def uploads_dir() -> str:
@@ -1189,7 +1274,10 @@ class Browser:
         self.error = ""
         self.saving = False
         self.typed_in: Optional[Tuple[str, float]] = None   # (tab, when) a page was last opened from the address bar
-        self.downloads: List[dict] = []                  # done: {i, name, path}, the latest DOWNLOADS_SHOWN
+        self.downloads: List[dict] = _downloads_of(key, set(browsers.begun))   # its latest DOWNLOADS_KEPT, oldest
+        self.dl_said = 0.0                               # first; when a download's progress was last given its view,
+        self.dl_saying: Optional[threading.Timer] = None   # and the next such state, held to DOWNLOAD_SAID after
+        self.dl_told: List[str] = []                     # the downloads ended since its agent was last told
         self.ui_n = 0                                    # the lists, pickers, menus and choosers asked for, so far
         self.uploads: Dict[str, str] = {}                # a file the user sent for a page: its id -> where it is kept
 
@@ -1734,6 +1822,7 @@ class Browser:
             return bool(self.viewers)
 
     def state(self) -> dict:
+        downloads = self._downloads_shown()
         with self.lock:
             acting = {"label": self.doing, "box": self.acting.get("box"), "tool": self.doing_tool, "cue": self.doing_cue} \
                 if self.acting and not self.acting_until and self.doing else None   # while it acts (`shown`: after)
@@ -1753,7 +1842,7 @@ class Browser:
                     "cursor": tab.cursor if tab else "", "tip": tab.tip if tab else None,
                     "popup": {k: v for k, v in tab.popup.items() if k != "ctx"} if tab and tab.popup else None,
                     "chooser": {k: v for k, v in tab.chooser.items() if k != "node"} if tab and tab.chooser else None,
-                    "downloads": [{"i": d["i"], "name": d["name"]} for d in self.downloads]}
+                    "downloads": downloads}
 
     def _publish(self) -> None:
         """Its state given each page showing it, and drawn in the ag app's page (`_draw_cues`) whether one does or not:
@@ -1980,27 +2069,144 @@ class Browser:
         self.note(f"dropped {_files_said(paths)} on the page")
         return len(paths)
 
-    def downloaded(self, path: str) -> None:
-        """A download done, from one of its tabs: for the agent's next message, and the view (`reveal`)."""
+    # -- its downloads: the bar's list (`downloads` in its state), kept in the app's database
+
+    def download_begun(self, guid: str, name: str, url: str) -> None:
+        """A download begun from one of its tabs (or from none: each Browser is told it): listed, running -- the agent's
+        if it came of its action (`_acting_now`), else the user's -- and kept, the latest DOWNLOADS_KEPT."""
         with self.lock:
-            self.ui_n += 1
-            self.downloads.append({"i": self.ui_n, "name": os.path.basename(path), "path": path})
-            del self.downloads[:-DOWNLOADS_SHOWN]
-        self.note(f"a download finished: {path}")
+            if any(d["guid"] == guid for d in self.downloads):
+                return
+            page = self.tabs[self.active].url if self.tabs else ""
+        d = {"guid": guid, "name": name, "path": "", "url": url[:2000], "site": _download_site(url, page),
+             "by": "agent" if self._acting_now() else "user", "state": "running", "received": 0, "total": 0,
+             "started": time.time(), "ended": None, "seen": 0}
+        n = _kept(lambda c: c.execute(
+            "INSERT OR IGNORE INTO downloads (key, guid, name, url, site, by, started) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (self.key, guid, name, d["url"], d["site"], d["by"], d["started"])).lastrowid)
+        with self.lock:
+            d["n"] = max(n or 0, max((x["n"] for x in self.downloads), default=0) + 1)   # (no database: in memory)
+            self.downloads.append(d)
+            dropped = self.downloads[:-DOWNLOADS_KEPT]
+            del self.downloads[:-DOWNLOADS_KEPT]
+            first = self.downloads[0]["n"]
+        if dropped:
+            _kept(lambda c: c.execute("DELETE FROM downloads WHERE key = ? AND n < ?", (self.key, first)))
         self._publish()
 
-    def reveal(self, i: int) -> None:
-        """Download `i` shown in its folder: in the Finder, else the desktop's file manager -- never opened."""
+    def download_moved(self, guid: str, state: str, received: int = 0, total: int = 0, path: str = "",
+                       failed: bool = False, name: str = "") -> None:
+        """Chrome's word on one of its downloads: its progress ("inProgress": given its view at most every
+        DOWNLOAD_SAID), or its end -- "completed", or "canceled" (`failed`: cut off, by no one) -- kept, told its agent
+        with its next message (`_tell`), and its view. One whose beginning it never saw (begun before the app started)
+        listed as it ends."""
+        if state == "inProgress":
+            with self.lock:
+                d = next((d for d in self.downloads if d["guid"] == guid), None)
+                if d is None or d["state"] != "running":
+                    return
+                d["received"], d["total"] = max(0, received), max(0, total)
+            return self._say_progress()
+        if state not in ("completed", "canceled"):
+            return
         with self.lock:
-            d = next((d for d in self.downloads if d["i"] == i), None)
-        if d is None or not os.path.exists(d["path"]):
-            raise BrowserError("that download is gone", 404)
-        cmd = ["open", "-R", d["path"]] if sys.platform == "darwin" else ["xdg-open", os.path.dirname(d["path"])]
-        try:
-            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
-        except OSError as exc:
-            raise BrowserError(f"it could not be shown: {exc}") from None
+            known = any(d["guid"] == guid for d in self.downloads)
+        if not known:
+            self.download_begun(guid, name or os.path.basename(path) or "download", "")
+        end = "done" if state == "completed" else "failed" if failed else "canceled"
+        with self.lock:
+            d = next((d for d in self.downloads if d["guid"] == guid), None)
+            if d is None or d["state"] != "running":
+                return
+            d["state"], d["ended"] = end, time.time()
+            d["path"] = path or d["path"] or (os.path.join(downloads_dir(), d["name"]) if end == "done" else "")
+            if end == "done":
+                try:
+                    d["received"] = d["total"] = os.path.getsize(d["path"])
+                except OSError:
+                    d["received"] = d["total"] = max(received, d["received"])
+            self.dl_told.append(f"{d['name']} finished, saved to {d['path']}" if end == "done" else
+                                f"{d['name']} was canceled" if end == "canceled" else f"{d['name']} failed before it finished")
+            row = (d["state"], d["ended"], d["path"], d["received"], d["total"], self.key, guid)
+        _kept(lambda c: c.execute("UPDATE downloads SET state = ?, ended = ?, path = ?, received = ?, total = ? "
+                                  "WHERE key = ? AND guid = ?", row))
+        self.tell_soon()
+        self._publish()
+
+    def _say_progress(self) -> None:
+        """Its state given its view for a download's progress: now, or DOWNLOAD_SAID after it last was."""
+        with self.lock:
+            wait = self.dl_said + DOWNLOAD_SAID - time.time()
+            if wait > 0:
+                if self.dl_saying is None:
+                    self.dl_saying = threading.Timer(wait, self._said_progress)
+                    self.dl_saying.daemon = True
+                    self.dl_saying.start()
+                return
+            self.dl_said = time.time()
+        self._publish()
+
+    def _said_progress(self) -> None:
+        with self.lock:
+            self.dl_saying, self.dl_said = None, time.time()
+        self._publish()
+
+    def _downloads_shown(self) -> List[dict]:
+        """Its downloads as its view lists them, oldest first: `gone`, a done one's file no longer there."""
+        with self.lock:
+            shown = [dict(d) for d in self.downloads]
+        for d in shown:
+            d["gone"] = d["state"] == "done" and not os.path.exists(d["path"])
+            del d["guid"], d["url"]
+        return shown
+
+    def _download_of(self, n: int) -> dict:
+        with self.lock:
+            d = next((d for d in self.downloads if d["n"] == n), None)
+            if d is None:
+                raise BrowserError("no such download", 404)
+            return dict(d)
+
+    def reveal(self, n: int) -> None:
+        """Download `n` shown in its folder: in the Finder, else the desktop's file manager -- never opened."""
+        d = self._download_of(n)
+        if d["state"] != "done" or not os.path.exists(d["path"]):
+            raise BrowserError("that download's file is gone", 404)
+        _shown_in_files(d["path"], True)
+
+    def downloads_folder(self) -> None:
+        """The folder its downloads go to, opened in the Finder (the desktop's file manager)."""
+        os.makedirs(downloads_dir(), exist_ok=True)
+        _shown_in_files(downloads_dir(), False)
+
+    def cancel_download(self, n: int) -> None:
+        """Download `n`, running, canceled: Chrome says so after (`download_moved`)."""
+        d = self._download_of(n)
+        if d["state"] != "running":
+            raise BrowserError("that download is over already", 409)
+        cdp = self.chrome.conn
+        if cdp is None:
+            raise BrowserError("its Chrome is not running", 409)
+        cdp.call("Browser.cancelDownload", {"guid": d["guid"]})
+
+    def downloads_seen(self) -> None:
+        """The user opened the list: the downloads over by then seen (the bar's mark for one done goes)."""
+        with self.lock:
+            fresh = [d for d in self.downloads if not d["seen"] and d["state"] != "running"]
+            for d in fresh:
+                d["seen"] = 1
+        if fresh:
+            _kept(lambda c: c.execute("UPDATE downloads SET seen = 1 WHERE key = ? AND state != 'running'", (self.key,)))
+            self._publish()
+
+    def downloads_cleared(self) -> int:
+        """The downloads over taken off the list (their files left where they are) -> how many."""
+        with self.lock:
+            over = [d for d in self.downloads if d["state"] != "running"]
+            self.downloads = [d for d in self.downloads if d["state"] == "running"]
+        _kept(lambda c: c.execute("DELETE FROM downloads WHERE key = ? AND state != 'running'", (self.key,)))
+        self._publish()
+        return len(over)
 
     # -- what the user does
 
@@ -2314,7 +2520,11 @@ class Browser:
                 with self.lock:
                     self.typed_in = (tab.target, time.time())
             got = self._go(cdp, tab, url, by_user, self.let_go)
-            if got.get("errorText") == "net::ERR_ABORTED" and not got.get("isDownload") and not by_user:
+            if got.get("isDownload"):                    # a file to download, not a page: listed in the bar as it
+                if by_user:                              # goes, the tab staying on its page (Chrome says "aborted")
+                    self.note(f"opened {url}, a file to download")
+                return Downloading(url)
+            if got.get("errorText") == "net::ERR_ABORTED" and not by_user:
                 raise BrowserError(f"{url} did not open: the page went elsewhere before it answered")
             if got.get("errorText"):
                 raise BrowserError(f"{url} did not open: {got['errorText']}")
@@ -2603,16 +2813,18 @@ class Browser:
 
     def _tell(self) -> None:
         """The agent told, in its channel (`Browsers.tell`), what the user did since it was last told, the page they
-        are on, and the picks it was not told yet -- what <browser_state> said with each of the user's messages before."""
+        are on, and the picks it was not told yet -- what <browser_state> said with each of the user's messages before
+        -- and the downloads that ended since, whoever began them."""
         with self.lock:
             self.telling = None
-            tabs, active, log = list(self.tabs), self.active, list(self.log)
+            tabs, active, log, downloads = list(self.tabs), self.active, list(self.log), list(self.dl_told)
             picks = [p for p in self.picks if p["id"] not in self.told_picks]
-            if not log and not picks:
+            if not log and not picks and not downloads:
                 return
-            self.log = []
+            self.log, self.dl_told = [], []
             self.told_picks.update(p["id"] for p in picks)
-            self.told = max(self.told, time.time())
+            if log or picks:
+                self.told = max(self.told, time.time())
         lines = ["The browser you share with the user:"]
         if tabs:
             t = tabs[min(active, len(tabs) - 1)]
@@ -2620,6 +2832,8 @@ class Browser:
                          + (f"  (tab {active + 1} of {len(tabs)})" if len(tabs) > 1 else ""))
         if log:
             lines.append("the user: " + "; ".join(log))
+        if downloads:
+            lines.append("downloads: " + "; ".join(downloads))
         if picks:
             lines.append(f"they picked (use these refs in the {TOOL_PREFIX}* tools, as e-refs):")
             for p in picks:
@@ -3835,7 +4049,8 @@ def instructions() -> str:
         "- Passkeys, Touch ID and security keys can't be used in this browser: a page asking for one just waits. Choose "
         "its other way (\"Other options\", \"Try another way\": a push to the user's phone, a code), or tell the user "
         "to.\n"
-        "- A download, once done, is told you with where it was saved.\n\n"
+        "- A download's end is told you as a message from the Browser, yours or the user's: where it was saved once it "
+        "finished, or that it was canceled or failed. The user sees every download in the browser's bar.\n\n"
         "## Assume the user is using the page while you think\n\n"
         "The user may be using the browser at any moment, also while you are thinking and writing your next call: by "
         "the time it runs they may have typed into a field, ticked a box, sorted or filtered a list, scrolled, opened "
@@ -4024,7 +4239,8 @@ class Browsers:
         self.lock = threading.Lock()
         self.open: Dict[str, Browser] = {}
         self.owner: Dict[str, str] = {}                  # a tab's target id, and its session id -> its Browser's key
-        self.begun: Dict[str, dict] = {}                 # a download begun, by its guid: {key (its Browser's), name}
+        self.begun: Dict[str, dict] = {}                 # a download under way, by its guid: {keys (the Browsers told
+                                                         # it), name} (`_download`)
         self.chrome = Chrome(self)
         self.logins_lock = threading.Lock()
         self.logins: Optional[Tuple[float, list]] = None   # the user's Chrome's cookies, read to pick from (`login_sites`)
@@ -4199,26 +4415,43 @@ class Browsers:
             b.event(method, params, session)
 
     def _download(self, method: str, params: dict) -> None:
-        """A download begun (the Browser of the tab it came from kept, and its name) or done: told to that Browser --
-        to each, if it came from no tab's own frame -- for its agent and its view (`downloaded`)."""
+        """A download begun, or moved on, as Chrome tells it (the desktop app's as Chrome would): told to the Browser of
+        the tab it came from -- to each open, if it came from no tab's own frame, or began before the app started --
+        for its list and its agent (`Browser.download_begun`, `download_moved`)."""
         guid = str(params.get("guid") or "")
+        if not guid:
+            return
         if method == "Browser.downloadWillBegin":
+            key = self.owner.get(params.get("frameId") or "")
+            name = os.path.basename(str(params.get("suggestedFilename") or "")) or "download"
             with self.lock:
-                self.begun[guid] = {"key": self.owner.get(params.get("frameId") or ""),
-                                    "name": os.path.basename(str(params.get("suggestedFilename") or "")) or "download"}
-                while len(self.begun) > 50:
+                keys = [key] if key in self.open else list(self.open)
+                self.begun[guid] = {"keys": keys, "name": name}
+                while len(self.begun) > 200:
                     self.begun.pop(next(iter(self.begun)))
-        elif method == "Browser.downloadProgress" and params.get("state") in ("completed", "canceled"):
+                told = [self.open[k] for k in keys if k in self.open]
+            for b in told:
+                b.download_begun(guid, name, str(params.get("url") or ""))
+        elif method == "Browser.downloadProgress":
+            state = str(params.get("state") or "")
             with self.lock:
-                d = self.begun.pop(guid, None) or {"key": None, "name": "download"}
-            if params.get("state") != "completed":
+                d = self.begun.get(guid) if state == "inProgress" else self.begun.pop(guid, None)
+                told = [self.open[k] for k in (d["keys"] if d else self.open) if k in self.open]
+            if d is None and state == "inProgress":
                 return
-            path = str(params.get("filePath") or "") or os.path.join(downloads_dir(), d["name"])
-            b = self.open.get(d["key"]) if d["key"] else None
-            for b in [b] if b is not None else list(self.open.values()):
-                b.downloaded(path)
+            for b in told:
+                b.download_moved(guid, state, _whole(params.get("receivedBytes")), _whole(params.get("totalBytes")),
+                                 str(params.get("filePath") or ""), bool(params.get("interrupted")),
+                                 d["name"] if d else "")
 
     def chrome_gone(self) -> None:
+        with self.lock:
+            going, self.begun = self.begun, {}
+        for guid, d in going.items():                    # its downloads cut off with it: none will say they ended
+            for k in d["keys"]:
+                b = self.open.get(k)
+                if b is not None:
+                    b.download_moved(guid, "canceled", failed=True)
         self.owner.clear()
         for b in list(self.open.values()):
             b.chrome_gone()
@@ -4833,9 +5066,13 @@ class Browsers:
         self._let_go(b)               # until the site answers, the page it leaves still takes the user's input
         begun = time.time()
         try:
-            b.navigate(url, by_user=False)
+            went = b.navigate(url, by_user=False)
         except BrowserError as exc:
             raise BrowserError(self._not_opened(b, tab, str(exc), begun)) from None
+        if isinstance(went, Downloading):
+            self._let_go(b)
+            return _result(f"{url} is a file to download, not a page: it is downloading now, and the tab stays on its "
+                           "page. Its end is told you as a message from the Browser, with where it was saved.")
         return self._after(b, tab, starts, tabs, f"Opened {url}.")
 
     def _not_opened(self, b: Browser, tab: Tab, why: str, begun: float) -> str:

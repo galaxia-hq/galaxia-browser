@@ -16,7 +16,7 @@
   "use strict";
 
   // ---------------------------------------------------------------- helpers (the platform page's own, small)
-  const el = window.agKit.el;                       // the panels' kit (application_layer/app_kit/js/kit.js)
+  const el = window.agKit.el;                       // the panels' kit (frontend/packages/kit/src/kit.js)
   const svgEl = (tag, attrs = {}) => {
     const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);

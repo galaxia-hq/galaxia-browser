@@ -2,7 +2,7 @@
 drives it -- by the fake Galaxia, in the test's process: its manifest, its settings, its instances, what the user does
 told its agents in their channels, their next message seen, its panel's requests and its stream's frames (their bytes
 raw), what a home had before taken over once -- and served by a real platform on a test home
-(application_layer.testing), the app in its own process: its panel's routes on the app's own origin, its stream through
+(galaxia.testing), the app in its own process: its panel's routes on the app's own origin, its stream through
 the platform, an older Browser's actor adopted with its tabs.
 
 Run in the app's folder: python -m unittest discover -s tests."""
@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest import mock
 
-from application_layer.testing import Platform, HomeBase
+from galaxia.testing import Platform, HomeBase
 from galaxia_app import frames
 from galaxia_app.manifest import load
 from galaxia_app.testing import FakeGalaxia

@@ -18,7 +18,7 @@ from unittest import mock
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, RejectConnection, Request, TextMessage
 
-from application_layer.testing import Platform, HomeBase
+from galaxia.testing import Platform, HomeBase
 from galaxia_browser import core as browser
 from test_browser import Home
 

@@ -20,32 +20,54 @@ export const answer = (page: Page, what: string, answer: (route: Route, request:
   page.route((url) => asked(url, what), (route) => answer(route, route.request()));
 
 /** The test home's Claude Code actor (CLAUDE) as a Browser's (its session's `role`), the Browser an instance of the
- * app attached to it, the two one task (as the server keeps an app and the agent it started: task_links.py); the home
- * held still from its first, so the server's own does not replace this one. Every request of its panel's to its
- * backend answered {} unless a test says otherwise (`answer`). */
+ * app attached to it, the two one task (as the server keeps an app and the agent it started: task_links.py) -- in the
+ * home's list's tree and in its group's apps' list, which carries that tree too (`inTask`); the home held still from
+ * its first, so the server's own does not replace this one. Every request of its panel's to its backend answered {}
+ * unless a test says otherwise (`answer`). */
 export async function browserActors(page: Page) {
   let channel = "";
-  const task = () => ({ tasks: [{ id: 99, name: "" }], tasked: { [channel]: 99, [`app:${KEY}`]: 99 } });
   await homeAs(page, (home) => {
     for (const a of home.gatherers.find((g: { name: string }) => g.name === GATHERER).agents)
       if (a.harness === "claude") {
         a.session = { ...(a.session || {}), role: JSON.stringify({ app: "browser", key: KEY }) };
         channel = a.channel;
       }
-    home.tasks = { ...(home.tasks || {}), [GATHERER]: task() };
-    return home;
+    return inTask(home, channel);
   });
   await groupAppsAs(page, (got) => {
     got.instances.push({ id: KEY, app: "browser", gatherer: GATHERER, folder: "/work", title: "work", data: {} });
     got.attached[KEY] = [channel];
-    got.tasks = task();
-    return got;
+    return inTask(got, channel);
   });
   await page.route(
     (url) => asked(url),
     (route) => route.fulfill({ json: {} }),
   );
   await fakePanelSocket(page, KEY);
+}
+
+/** The task the Browser and its actor are in: a node of the list's tree, in the test home's group. */
+const TASK = "task:99";
+/** A node of the list's tree, as the home and a group's apps' list carry it (`nodes`; Galaxia's @galaxia/ui/home/list):
+ * a folder, task, or group or the top with a place, title or hidden mark, with the node it is in (`parent`). */
+type TreeNode = {
+  id: string;
+  kind: string;
+  parent: string | null;
+  name: string;
+  hidden: string | null;
+  closed: string | null;
+};
+/** The list's tree, in what carries it: its nodes, and the node each item is under. */
+type Tree = { nodes?: TreeNode[] | null; items?: Record<string, string> | null };
+/** `tree` -- the home, or a group's apps' list -- with the actor of `channel` and the Browser (as "app:<id>") one task:
+ * its node (TASK, at its group's top) in `nodes`, each of the two under it in `items` ({item: the node it is under});
+ * the same object, changed. */
+function inTask<T extends Tree>(tree: T, channel: string): T {
+  const task: TreeNode = { id: TASK, kind: "task", parent: `group:${GATHERER}`, name: "", hidden: null, closed: null };
+  tree.nodes = [...(tree.nodes || []).filter((n) => n.id !== TASK), task];
+  tree.items = { ...(tree.items || {}), [channel]: TASK, [`app:${KEY}`]: TASK };
+  return tree;
 }
 /** A home as a test changes it: JSON, read as it comes. */
 type Home = ReturnType<typeof JSON.parse>;
@@ -67,9 +89,10 @@ async function homeAs(page: Page, change: (home: Home) => Home) {
   );
 }
 
-/** A group's apps as the page lists them -- its open instances, the agents attached to each, its tasks -- changed on
- * their way: on the page's own connection (the system tier's apps.list of the group: Galaxia's shipped appsListedAs),
- * or, a Galaxia from before it ships one (galaxia/connection.ts), its GET /api/apps?gatherer=. */
+/** A group's apps as the page lists them -- its open instances, the agents attached to each, the list's tree (`nodes`,
+ * `items`, read at its `now`) -- changed on their way: on the page's own connection (the system tier's apps.list of the
+ * group: Galaxia's shipped appsListedAs), or, a Galaxia from before it ships one (galaxia/connection.ts), its GET
+ * /api/apps?gatherer=. */
 async function groupAppsAs(page: Page, change: (got: Listed) => Listed) {
   const connection = await import("./galaxia/connection").catch(() => null);
   if (connection) return connection.appsListedAs(page, (got, group) => (group === undefined ? got : change(got)));

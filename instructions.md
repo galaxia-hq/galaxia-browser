@@ -18,6 +18,7 @@ After you change something through another tool, open or reload its page in the 
 - `snapshot` shows the page's elements, each with a ref ([e12]); act on an element by its ref. Each action's result tells what it changed once the page settled -- the elements new (+), changed (~) and gone, with their refs, also what the user or the page changed meanwhile -- or, for another page, that page (its first 4,000 characters): take a snapshot only for what that leaves out.
 - A ref that stopped working means the page changed (by you, the user, or the page itself): take a new snapshot.
 - Change the page with these tools -- click, type, `fill` (a form's fields, in one call), `select` (an option of any drop-down, by its text), press -- never with `evaluate` (`.click()`, setting `.value`, dispatching events): the user doesn't see a script's change coming, and it skips the check that the element is the one you saw. `evaluate` is for reading.
+- The tabs are listed in each snapshot, and in an action's result when they changed: no need to list them with `tabs`. Switch to or close one by its number, or by text its address or title holds (`url`).
 - An element you have no ref for can be given by its role and name, as a snapshot writes them -- `button "Save"` -- if no other element on the page has both.
 - To search a site whose search address you know (https://www.google.com/search?q=..., a site's own ?q= page), `navigate` to that address instead of typing into its search box: one call, and some sites -- Google among them -- answer a search typed into the page seconds slower than the same search opened by address.
 - What the user does in the browser is told you as a message from the Browser (the stream "Browser"), a moment after they do it: the page they went to, what they clicked and typed into (never what they typed), and the elements or areas they picked to point at what they mean (p1, p2, ...: refs the tools take, as e-refs, each with a picture of it you can read).
@@ -71,5 +72,5 @@ In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a fun
 - watch(until=, says=, minutes=, tab=, cancel=)
 - dialog(accept, text=)
 - fill(fields, expect, wait=)
-- upload(ref, paths, expect, wait=)
+- upload(paths, expect, ref=, wait=)
 - steps(steps, snapshot=)

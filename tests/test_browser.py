@@ -1365,7 +1365,7 @@ class ExpectTest(ChromeBase):
         said = self.said(got)
         self.assertIn("Not done: expect 2 is false: el.innerText.includes('#4411')", said)
         self.assertIn('reading "Invoice #4412 Delete Remove #4412"', said)  # what is there now
-        self.assertIn('Since your last snapshot', said)
+        self.assertIn('Since you last saw the page', said)
         self.assertIn('the user: clicked button "Sort in place"', said)
         self.assertEqual(self.page_says(), "")                              # not clicked
 
@@ -1376,7 +1376,7 @@ class ExpectTest(ChromeBase):
         self.assertTrue(got.get("isError"))
         said = self.said(got)
         self.assertIn(f'{remove} was button "Remove #4411" in your snapshot; it is button "Remove #4412" now', said)
-        self.assertIn("clicked, typed and navigated nothing since your last snapshot", said)
+        self.assertIn("clicked, typed and navigated nothing since you last saw the page", said)
         self.assertEqual(self.page_says(), "")
         self.text("snapshot")                                               # seen again: it is what it is now
         self.call("click", ref=remove)
@@ -2328,6 +2328,85 @@ class FramesTest(ChromeBase):
         self.assertTrue(got.get("isError"))
         self.text("navigate", url=url.replace("outer.html", "both.html"))     # another site's frame: no elements,
         self.assertIn('- Iframe "Elsewhere"', self.text("snapshot"))         # and no error
+
+
+MENDS = """<!doctype html><title>Mail</title><h1>Inbox</h1>
+<div id=list><p>Lunch on Friday <button>Archive</button> <button>Delete</button></p>
+<p>Budget review <button>Delete</button></p></div>
+<label>Note <input id=note value="keep this"></label> <label><input type=checkbox id=star> Starred</label>
+<label for=cv>Choose a CV</label><input id=cv type=file hidden>
+<button onclick="letter.click()">Upload a cover letter</button><input id=letter type=file style="display:none">
+<button>Nothing here</button> <p id=out></p>
+<script>
+for (const id of ['cv', 'letter']) document.getElementById(id).addEventListener('change',
+  (e) => out.textContent += id + '=' + [...e.target.files].map((f) => f.name).join() + ' ');
+</script>"""
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class MendedTest(ChromeBase):
+    """What used to fail, mended: a ref the page drew again, found by its role and name; files given to a label or a
+    styled button; a script that never finishes; slips told with what to write instead; a tab by its address."""
+
+    def setUp(self):
+        super().setUp()
+        self.text("navigate", url=self.write("mail.html", MENDS))
+        self.outline = self.text("snapshot")
+
+    def said(self, got: dict) -> str:
+        return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+    def test_a_ref_the_page_drew_again_is_found_by_its_role_and_name(self):
+        archive = self.ref(self.outline, 'button "Archive')
+        delete = self.ref(self.outline, 'button "Delete')
+        self.js("list.innerHTML = list.innerHTML + ''")                     # drawn again: every element a new one
+        said = self.said(self.call("click", ref=archive, expect=[{"ref": archive, "js": "el.innerText === 'Archive'"}]))
+        self.assertIn(f'Clicked button "Archive" [{archive}]', said)
+        self.assertIn(f'{archive} (button "Archive") was taken away and drawn again by the page', said)
+        got = self.call("click", ref=delete)                                # two of them now: not guessed
+        self.assertTrue(got.get("isError"))
+
+    def test_files_go_to_a_label_s_input_or_through_a_button_s_file_chooser(self):
+        path = self.write("cv.pdf", "a cv")
+        said = self.text("upload", ref=self.ref(self.outline, 'button "Upload a cover letter'), paths=[path])
+        self.assertIn('Gave button "Upload a cover letter"', said)
+        self.assertTrue(self.until(lambda: "letter=cv.pdf" in self.js("out.textContent")))
+        got = self.call("upload", paths=[path])                            # two file inputs: which?
+        self.assertIn("the page has 2 file inputs", self.said(got))
+        self.js("letter.remove()")                                          # one, hidden, its label's: no ref needed
+        self.assertIn("Gave the page's file input 1 file", self.text("upload", paths=[path]))
+        self.assertTrue(self.until(lambda: "cv=cv.pdf" in self.js("out.textContent")))
+        got = self.call("upload", ref=self.ref(self.outline, 'button "Nothing here'), paths=[path])
+        self.assertIn("is no file input, and clicking it opened no file chooser", self.said(got))
+
+    def test_a_script_that_never_finishes_is_told_to_wait_instead(self):
+        with mock.patch.object(browser, "CALL_WAIT", 1.0):
+            got = self.call("evaluate", expression="new Promise(() => {})", says="waiting forever")
+        self.assertIn("the script did not finish in 1 s. To wait for the page, don't wait in a script", self.said(got))
+
+    def test_slips_are_told_with_what_to_write(self):
+        nothing, note = self.ref(self.outline, 'button "Nothing here'), self.ref(self.outline, 'textbox "Note')
+        said = self.said(self.bs.call(self.key, "click", {"ref": nothing}))
+        self.assertIn("needs `expect`", said)
+        self.assertIn(f'From what you last saw, e.g.: [{{"ref": "{nothing}", "js": "el.innerText.includes(\'Nothing here\')"}}, '
+                      '{"js": "location.href === ', said)
+        said = self.said(self.bs.call(self.key, "type", {"ref": note, "text": "x", "expect": [{"js": "true"}]}))
+        self.assertIn("is the same whatever the page shows", said)
+        self.assertIn(f'{{"ref": "{note}", "js": "el.value === \'keep this\'"}}', said)
+        said = self.said(self.bs.call(self.key, "click", {"ref": nothing, "expect": [{"js": "el.innerText === 'x'"}]}))
+        self.assertIn("expect 1 uses `el` but gives no `ref`", said)
+        said = self.said(self.call("click", ref=nothing, expect=[{"ref": nothing, "js": "el.value === 'Nothing here'"}]))
+        self.assertIn("Nothing changed since you last saw the page: the check is not so of the page as you saw it", said)
+        self.assertNotIn("the page changed itself", said)
+
+    def test_a_tab_by_text_its_address_or_title_holds(self):
+        self.text("tabs", action="new", url=self.write("other.html", "<title>Other place</title><p>other"))
+        self.text("tabs", action="switch", url="mail.html", expect=HOLDS)
+        self.assertEqual(self.b.active, 0)
+        self.text("tabs", action="switch", url="other place", expect=HOLDS)
+        self.assertEqual(self.b.active, 1)
+        got = self.call("tabs", action="switch", url=".html", expect=HOLDS)
+        self.assertIn('2 tabs hold ".html" in their address or title', self.said(got))
 
 
 @unittest.skipUnless(browser.available(), "no Chrome here")

@@ -123,6 +123,7 @@ SETTLE_MOST = 3.0           # ... for at most so long, from the action
 MAX_REPORT = 4_000          # the most characters of what an action changed on the page, or of a page it opened
 OPTIONS_WAIT = 3.0          # the most seconds a drop-down that is not a <select> is waited on to show its options
 FRAMES_DEEP = 3             # frames within frames outlined, at most so deep
+CHOOSER_WAIT = 2.0          # the most seconds a button `upload` clicks is waited on to open its page's file chooser
 NEW_PAGE_SHARE = 0.6        # a page with more of its lines new or changed than this since the agent looked: told whole
 WAIT_EVERY = 0.25           # seconds between looks at what a wait waits for (`Browsers._wait`)
 WAIT_DEFAULT = 30.0         # the most seconds a wait waits, unless it says
@@ -1313,6 +1314,7 @@ class Browser:
                                                          # its snapshot and what its actions were told changed since:
                                                          # {lines: {key: (text, parent's key)}, url, tabs} (`_changes`)
         self.mutated = False                             # its last script changed the page's elements (`_t_evaluate`)
+        self.found_again: List[str] = []                 # the agent's refs its action found again (`_found_again`)
         self.refs: Dict[str, Tuple[str, int]] = {}       # "e12" -> (target, backend node id)
         self.ref_of: Dict[Tuple[str, int], str] = {}
         self.ref_n = 0
@@ -3275,6 +3277,11 @@ TICKS = {"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"}
 CHOICES = {"combobox", "listbox", "menu", "menubar", "tree", "radiogroup"}
 
 
+def _js(text: str) -> str:
+    """A JavaScript string of `text`, single-quoted (as checks in JSON read best)."""
+    return "'" + str(text).replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'"
+
+
 def _truth(value: Any) -> Optional[bool]:
     """A checkbox's value as `fill` is given it: true or false (or as words); None for anything else."""
     if isinstance(value, bool):
@@ -3344,6 +3351,23 @@ READS = frozenset({"snapshot", "screenshot", "console"})
 #: The tools whose result tells what they changed on the page (`Browsers._told_changes`).
 REPORTS = frozenset({"click", "type", "press", "select", "hover", "scroll", "navigate", "back", "forward", "reload", "tabs",
                      "evaluate", "upload", "dialog", "wait"})
+
+
+def _with_report(content: list, report: str) -> list:
+    """A result refused (or done) for what the page shows, with what changed on it (`Browsers._changes`): told to
+    decide again from it, not to take a snapshot. A check refused on a page nothing changed on since the agent saw it
+    was not so of that page: told so, the report left out."""
+    said = "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
+    if report == "The page shows no change." and "the page changed itself" in said:
+        return [{**c, "text": re.sub(
+            r"\nThe user clicked, typed and navigated nothing since you last saw the page[^\n]*\n"
+            r"Take a new snapshot, and decide again\.",
+            "\nNothing changed since you last saw the page: the check is not so of the page as you saw it -- write it "
+            "from what the page shows (an element that is no field has no `value`).", c["text"])}
+            if c.get("type") == "text" else c for c in content]
+    return [*[{**c, "text": c["text"].replace("Take a new snapshot, and decide again.",
+                                              "Decide again from the page as it is now, below.")}
+              if c.get("type") == "text" else c for c in content], {"type": "text", "text": report}]
 
 
 def _bare(line: str) -> str:
@@ -3464,6 +3488,7 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
     if name == "upload":
         files = [os.path.basename(str(p)) for p in args.get("paths") or []]
         given = (_q(files[0], 40) if files else "files") + (f" and {len(files) - 1} more" if len(files) > 1 else "")
+        it = it or "the page's file input"
         return f"Giving {given} to {it}", f"Gave {given} to {it}", f"Didn't give {given} to {it}"
     if name == "dialog":
         d = ctx.get("dialog") or {}
@@ -4187,6 +4212,8 @@ def instructions() -> str:
         "of any drop-down, by its text), press -- never with `evaluate` (`.click()`, setting `.value`, dispatching "
         "events): the user doesn't see a script's change coming, and it skips the check that the element is the one "
         "you saw. `evaluate` is for reading.\n"
+        "- The tabs are listed in each snapshot, and in an action's result when they changed: no need to list them "
+        "with `tabs`. Switch to or close one by its number, or by text its address or title holds (`url`).\n"
         "- An element you have no ref for can be given by its role and name, as a snapshot writes them -- `button "
         "\"Save\"` -- if no other element on the page has both.\n"
         "- To search a site whose search address you know (https://www.google.com/search?q=..., a site's own ?q= "
@@ -4364,6 +4391,9 @@ def _checks(name: str, raw, word: str = "expect") -> List[dict]:
                                + ("check what this action relies on that the user could have changed" if word == "expect"
                                   else "wait for something the page changes"))
         ref, tab = c.get("ref"), c.get("tab")
+        if not ref and re.search(r"(?<![\w$.])el(?![\w$])", js):
+            raise BrowserError(f"Not done: {word} {i} uses `el` but gives no `ref`: `el` is the element of the check's "
+                               f"`ref` -- {{\"ref\": \"e7\", \"js\": {json.dumps(js)}}}")
         if tab is not None and not (isinstance(tab, int) and not isinstance(tab, bool) and tab >= 1
                                     or isinstance(tab, str) and tab.strip().isdigit() and int(tab) >= 1):
             raise BrowserError(f"Not done: {word} {i}'s `tab` ({json.dumps(tab)}) is not a tab's number: 1 for the "
@@ -4478,7 +4508,8 @@ TOOLS = [
     _acting("back", "Go back a page."),
     _acting("forward", "Go forward a page."),
     _acting("reload", "Load the page again."),
-    _tool("tabs", "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1).",
+    _tool("tabs", "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1, or `url`: "
+          "text its address or title holds).",
           {"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "index": {"type": "integer"},
            "url": {"type": "string"}, "expect": {**EXPECT, "description": "To open, switch or close"
                                                          + EXPECT["description"][len("Required"):]}, "wait": THEN_WAIT}),
@@ -4515,8 +4546,9 @@ TOOLS = [
                       "items": {"type": "object", "properties": {"ref": {"type": "string"},
                                                                  "value": {"type": ["string", "boolean"]}},
                                 "required": ["ref", "value"]}}}, ["fields"]),
-    _acting("upload", "Give a file input files from this machine.",
-          {"ref": REF, "paths": {"type": "array", "items": {"type": "string"}}}, ["ref", "paths"]),
+    _acting("upload", "Give files from this machine to a file input, or to the button or label a page opens its file "
+          "chooser from; with no `ref`, to the page's only file input (even hidden).",
+          {"ref": REF, "paths": {"type": "array", "items": {"type": "string"}}}, ["paths"]),
     _tool("steps", "Several actions in one call, done in order: each step a call of one of these tools, as you would "
           "make it alone -- {\"tool\": \"type\", \"ref\": \"e3\", \"text\": \"Jane\", \"expect\": [...]} -- its own "
           "`expect` run right before it, which may also check what the steps before it should have done (the field "
@@ -5015,7 +5047,7 @@ class Browsers:
             return self._fill(key, args)
         b = self.get(key)
         try:
-            args = self._by_names(b, args)
+            args = self._by_names(b, args, name)
         except BrowserError as exc:
             return _result(str(exc), error=True)
         begun = time.time()
@@ -5038,7 +5070,10 @@ class Browsers:
                                   f"{' (default answer ' + json.dumps(d['default']) + ')' if d.get('default') else ''}. "
                                   "Answer it with the dialog tool first.", error=True)
             if acts:
-                checks = _checks(name, args.get("expect"))
+                try:
+                    checks = _checks(name, args.get("expect"))
+                except BrowserError as exc:              # (its slip: what to write, from what it saw)
+                    raise BrowserError(str(exc) + self._example(b, name, args)) from None
                 if name == "evaluate" and not str(args.get("says") or "").strip():
                     raise BrowserError("Not done: evaluate needs `says` -- what the script does, in a few words for "
                                        "the user, who sees them as it runs: 'reading the result links'. Call it again "
@@ -5132,10 +5167,7 @@ class Browsers:
             b = self.get(key)
             report = self._changes(b, b.tab())
             if report:
-                out = [{**c, "text": c["text"].replace("Take a new snapshot, and decide again.",
-                                                       "Decide again from the page as it is now, below.")}
-                       if c.get("type") == "text" else c for c in out]
-                out.append({"type": "text", "text": report})
+                out = _with_report(out, report)
         return {"content": out, **({"isError": True} if failed else {})}
 
     def _fill(self, key: str, args: dict) -> dict:
@@ -5148,6 +5180,8 @@ class Browsers:
                 fields = json.loads(fields)
             except ValueError:
                 pass
+        if isinstance(fields, dict):                     # (as {ref: value}, as a program may write them)
+            fields = [{"ref": k, "value": v} for k, v in fields.items()]
         if not isinstance(fields, list) or not fields or not all(isinstance(f, dict) and f.get("ref") and "value" in f
                                                                    for f in fields):
             return _result("Not done: `fields` is a list of {\"ref\": ..., \"value\": ...}: a text field's text, a "
@@ -5247,10 +5281,14 @@ class Browsers:
                            "or the page, changed it. Decide again from the page as it is now, below: ask the user, or, "
                            "to fill it anyway, fill it again (what it holds now counts as seen).")
 
-    def _by_names(self, b: Browser, args: dict) -> dict:
+    def _by_names(self, b: Browser, args: dict, name: str = "") -> dict:
         """A call's arguments, each ref given as a role and name (`button "Save"`) made the ref of the one element
-        so named (`_by_name`): its own `ref`, its checks', its wait's."""
+        so named (`_by_name`) -- its own `ref`, its checks', its wait's -- and each the page took away and drew again
+        found again (`_found_again`); a tab to switch to or close given by text its address or title holds (`url`),
+        its number."""
         out = dict(args)
+        if name == "tabs" and out.get("action") in ("switch", "close") and not out.get("index") and out.get("url"):
+            out["index"] = self._tab_by_text(b, str(out["url"]))
         if out.get("ref") is not None:
             out["ref"] = self._by_name(b, out["ref"])
         for k in ("expect", "until"):
@@ -5260,7 +5298,95 @@ class Browsers:
         if isinstance(out.get("wait"), dict) and isinstance(out["wait"].get("until"), list):
             out["wait"] = {**out["wait"], "until": [{**c, "ref": self._by_name(b, c["ref"])} if isinstance(c, dict)
                                                     and c.get("ref") else c for c in out["wait"]["until"]]}
+        with b.lock:
+            b.found_again = []
+        if name in ACTS:
+            for ref in {out.get("ref"), *[c.get("ref") for c in out.get("expect") or [] if isinstance(c, dict)]} - {None}:
+                self._found_again(b, ref)
         return out
+
+    def _tab_by_text(self, b: Browser, text: str) -> int:
+        """The number of the one tab whose address or title holds `text` (case aside) -- a BrowserError if none does,
+        or several."""
+        t = text.strip().lower()
+        with b.lock:
+            hits = [i for i, tab in enumerate(b.tabs) if t and (t in tab.url.lower() or t in (tab.title or "").lower())]
+            listed = [f"{i + 1} {tab.title or tab.url}" for i, tab in enumerate(b.tabs)]
+        if len(hits) == 1:
+            return hits[0] + 1
+        raise BrowserError(f"Not done: {'no tab' if not hits else f'{len(hits)} tabs'} hold{'s' if len(hits) == 1 else ''} "
+                           f"{_q(text)} in their address or title -- the tabs: {'; '.join(listed)}. Give `index`.")
+
+    def _found_again(self, b: Browser, ref: Any) -> None:
+        """A ref whose element the page took away and drew again since the agent saw it (a list drawn anew): made the
+        ref of the one element of that page with the role and name it had -- none, or more than one, and it stays as
+        it is (the action told it is gone). Told the agent with the action's result (`_meanwhile`)."""
+        r = _canon(ref)
+        if not re.fullmatch(r"e\d+", r):
+            return
+        with b.lock:
+            at, named = b.refs.get(r), b.named.get(r)
+        if at is None or not named or not named[1].strip() or (at[0], at[1]) in b.frame_of:
+            return
+        tab = b._tab_of(target=at[0])
+        if tab is None or tab.dialog:
+            return
+        cdp = self.chrome.cdp()
+        try:
+            obj = cdp.call("DOM.resolveNode", {"backendNodeId": at[1]}, tab.session, timeout=EXPECT_WAIT)["object"]["objectId"]
+            if self._fn(cdp, tab, obj, "function () { return this.isConnected; }") is not False:
+                return
+        except Unanswered:
+            return
+        except (CdpError, KeyError):
+            pass                                         # (gone already)
+        try:
+            doc = cdp.call("DOM.getDocument", {"depth": 0}, tab.session, timeout=EXPECT_WAIT)["root"]["backendNodeId"]
+            got = cdp.call("Accessibility.queryAXTree", {"backendNodeId": doc, "accessibleName": named[1], "role": named[0]},
+                           tab.session, timeout=EXPECT_WAIT).get("nodes") or []
+        except BrowserError:
+            return
+        nodes = list(dict.fromkeys(n["backendDOMNodeId"] for n in got if n.get("backendDOMNodeId") and not n.get("ignored")))
+        if len(nodes) != 1:
+            return
+        with b.lock:
+            b.refs[r] = (at[0], nodes[0])
+            b.ref_of[(at[0], nodes[0])] = r
+            b.found_again.append(f"{r} ({_named(*named)}) was taken away and drawn again by the page: it is the one "
+                                 f"{_named(*named)} there now.")
+
+    def _example(self, b: Browser, name: str, args: dict) -> str:
+        """Checks an action could have, from what the agent last saw -- its element's text or value as its snapshot
+        showed it, the page's address then -- to say with a call missing them, or one checking nothing."""
+        out = []
+        ref = _canon(args.get("ref")) if args.get("ref") else ""
+        with b.lock:
+            at, (role, nm) = b.refs.get(ref), b.named.get(ref) or ("", "")
+            line = ((b.seen.get(at[0]) or {}).get("lines") or {}).get(str(at[1]), ("", ""))[0] if at else ""
+        if ref and at:
+            value, states = _held(line)
+            if role in FIELDS - {"combobox"}:
+                out.append({"ref": ref, "js": f"el.value === {_js(value)}"})
+            elif role in TICKS:
+                out.append({"ref": ref, "js": f"el.checked === {'true' if 'checked' in states else 'false'}"})
+            elif nm.strip():
+                out.append({"ref": ref, "js": f"el.innerText.includes({_js(nm.strip()[:40])})"})
+        if name == "tabs" and args.get("index"):
+            try:
+                t = b.tab(int(args["index"]) - 1)
+                out.append({"tab": int(args["index"]), "js": f"location.href === {_js(t.url)}"})
+            except (BrowserError, TypeError, ValueError):
+                pass
+        else:
+            try:
+                tab = b.tab()
+                url = (b.seen.get(tab.target) or {}).get("url") or tab.url
+                if url:
+                    out.append({"js": f"location.href === {_js(url)}"})
+            except BrowserError:
+                pass
+        return ("\nFrom what you last saw, e.g.: " + json.dumps(out, ensure_ascii=False)
+                + " -- and what else it relies on that the user could change.") if out else ""
 
     def _by_name(self, b: Browser, ref: Any) -> Any:
         """A ref given as a role and name (`button "Save"`, as a snapshot writes them): the ref of the one element of
@@ -5731,12 +5857,7 @@ class Browsers:
             if "new snapshot" not in said and "take a snapshot" not in said or "Wait, then take" in said:
                 return got                               # (a page too busy to answer: not asked again now)
             report = self._changes(b, b.tab())
-            if not report:
-                return got
-            content = [{**c, "text": c["text"].replace("Take a new snapshot, and decide again.",
-                                                       "Decide again from the page as it is now, below.")}
-                       if c.get("type") == "text" else c for c in got.get("content") or []]
-            return {**got, "content": [*content, {"type": "text", "text": report}]}
+            return {**got, "content": _with_report(got.get("content") or [], report)} if report else got
         if name == "evaluate":
             if not b.mutated:
                 return got
@@ -5754,8 +5875,8 @@ class Browsers:
             b.told = max(b.told, begun)
         ago = "" if not after else " (just now)" if begun - after < 1 else f" ({int(begun - after)} s ago)"
         if did:
-            return f"\nSince your last snapshot{ago}, the user: " + "; ".join(did) + "."
-        return f"\nThe user clicked, typed and navigated nothing since your last snapshot{ago}: the page changed itself."
+            return f"\nSince you last saw the page{ago}, the user: " + "; ".join(did) + "."
+        return f"\nThe user clicked, typed and navigated nothing since you last saw the page{ago}: the page changed itself."
 
     def _meanwhile(self, b: Browser, got: dict, begun: float) -> dict:
         """An action's result, with what the user did before it, since the agent last looked, not yet told it."""
@@ -5766,6 +5887,10 @@ class Browsers:
         if did:                                          # its own text: the result's (an evaluation's value) as it is
             got = {**got, "content": [*(got.get("content") or []),
                                       {"type": "text", "text": "Meanwhile, the user: " + "; ".join(did) + "."}]}
+        with b.lock:
+            again, b.found_again = b.found_again, []
+        if again:
+            got = {**got, "content": [*(got.get("content") or []), {"type": "text", "text": " ".join(again)}]}
         return got
 
     def _reread(self, b: Browser) -> None:
@@ -6119,7 +6244,7 @@ class Browsers:
                 did.append("clicked or typed in the page")
             b.told = max(b.told, time.time())
         b._retitle(tab)
-        return (f"Not opened: {why}." + (f"\nSince your last snapshot, the user: {'; '.join(did)}." if did else "")
+        return (f"Not opened: {why}." + (f"\nSince you last saw the page, the user: {'; '.join(did)}." if did else "")
                 + f"\nThe tab shows {json.dumps(tab.title or '')} — {tab.url}" + (" (loading)." if tab.loading else "."))
 
     def _history(self, b: Browser, action: str) -> dict:
@@ -6205,7 +6330,26 @@ class Browsers:
         self._let_go(b)                                  # it may run a while: the user's input not held up by it
         before = self._quiet(cdp, b, tab)                # whether it changes the page's elements (`_told_changes`)
         b.mutated = False
-        if args.get("ref"):
+        try:
+            got = self._script(cdp, tab, expression, obj if args.get("ref") else None)
+        except Unanswered:
+            raise BrowserError(f"Not done: the script did not finish in {CALL_WAIT:g} s. To wait for the page, don't wait "
+                               "in a script: give the action before `wait`, or call `wait`, with what the page will show "
+                               "(until: [checks]) -- the Browser waits for it. What the script did meanwhile, if anything, "
+                               "is not known: look at the page.") from None
+        after = self._quiet(cdp, b, tab)
+        b.mutated = after is None or before is None or after.get("n") != before.get("n")
+        if got.get("exceptionDetails"):
+            d = got["exceptionDetails"]
+            raise BrowserError(((d.get("exception") or {}).get("description") or d.get("text") or "it threw")[:MAX_EVAL])
+        r = got.get("result") or {}
+        value = r.get("value") if "value" in r else r.get("description", r.get("type"))
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+        return _result(text if len(text) <= MAX_EVAL else text[:MAX_EVAL] + f"… ({len(text)} characters)")
+
+    def _script(self, cdp: Cdp, tab: Tab, expression: str, obj: Optional[str]) -> dict:
+        """`evaluate`'s script run: on its element (`obj`, as `el`), or as the console runs it."""
+        if obj:
             got = cdp.call("Runtime.callFunctionOn", {"objectId": obj, "returnByValue": True, "awaitPromise": True,
                                                       "functionDeclaration": "async function () { const el = this; "
                                                       f"return await eval({json.dumps(expression)}); }}"}, tab.session)
@@ -6218,15 +6362,7 @@ class Browsers:
                     if r.get("subtype") == "promise" else cdp.call("Runtime.callFunctionOn", {
                         "objectId": r["objectId"], "functionDeclaration": "function () { return this; }", "returnByValue": True},
                         tab.session)
-        if got.get("exceptionDetails"):
-            d = got["exceptionDetails"]
-            raise BrowserError(((d.get("exception") or {}).get("description") or d.get("text") or "it threw")[:MAX_EVAL])
-        after = self._quiet(cdp, b, tab)
-        b.mutated = after is None or before is None or after.get("n") != before.get("n")
-        r = got.get("result") or {}
-        value = r.get("value") if "value" in r else r.get("description", r.get("type"))
-        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-        return _result(text if len(text) <= MAX_EVAL else text[:MAX_EVAL] + f"… ({len(text)} characters)")
+        return got
 
     def _t_wait(self, b: Browser, args: dict) -> dict:
         spec = _wait_spec(args, alone=True)
@@ -6343,7 +6479,38 @@ class Browsers:
         missing = [p for p in paths if not os.path.isfile(p)]
         if missing:
             raise BrowserError(f"no file {missing[0]}")
-        cdp, tab, node, _, label, _ = self._act(b, str(args.get("ref") or ""), "giving files to")
+        if not args.get("ref"):                          # the page's one file input, shown or not (a label's, hidden)
+            tab, cdp = b.tab(), self.chrome.cdp()
+            b.acting_on("giving files to the page's file input")
+            found = cdp.call("Runtime.evaluate", {"expression": ONE_FILE_INPUT_JS}, tab.session).get("result") or {}
+            if not found.get("objectId"):
+                raise BrowserError(f"Not done: the page has {found.get('value') or 'no'} file inputs: give `ref`, the "
+                                   "one you mean or the button or label that opens its file chooser")
+            node = cdp.call("DOM.describeNode", {"objectId": found["objectId"]}, tab.session)["node"]["backendNodeId"]
+            label = "the page's file input"
+            found = {"objectId": found["objectId"]}
+        else:
+            cdp, tab, node, obj, label, (x, y) = self._act(b, str(args.get("ref") or ""), "giving files to")
+            found = cdp.call("Runtime.callFunctionOn", {"objectId": obj, "functionDeclaration": FILE_INPUT_JS},
+                             tab.session).get("result") or {}
+        if found.get("objectId"):                        # the file input: it, its label's, the one inside it
+            node = cdp.call("DOM.describeNode", {"objectId": found["objectId"]}, tab.session)["node"]["backendNodeId"]
+        else:                                            # a button its page opens a file chooser from: clicked, as
+            with b.lock:                                 # the user would, the chooser it opens given the files
+                ui = b.ui_n
+            for t in ("mousePressed", "mouseReleased"):
+                cdp.call("Input.dispatchMouseEvent", {"type": t, "x": x, "y": y, "button": "left", "clickCount": 1,
+                                                      "buttons": 1 if t == "mousePressed" else 0},
+                         tab.session, until=lambda: tab.dialog is not None)
+            end = time.time() + CHOOSER_WAIT
+            while time.time() < end and not (tab.chooser and tab.chooser["n"] > ui and tab.chooser.get("node")):
+                time.sleep(0.05)
+            with b.lock:
+                chooser = tab.chooser if tab.chooser and tab.chooser["n"] > ui else None
+            if not chooser or not chooser.get("node"):
+                raise BrowserError(f"{label} is no file input, and clicking it opened no file chooser: give the files to "
+                                   "the page's file input -- with no `ref`, the page's only one, even hidden")
+            node = chooser["node"]
         cdp.call("DOM.setFileInputFiles", {"files": paths, "backendNodeId": node}, tab.session)
         with b.lock:                                     # the file chooser it opened, answered
             answered = tab.chooser is not None and tab.chooser.get("node") == node
@@ -6418,6 +6585,16 @@ END_JS = r"""function () {
   if (this.isContentEditable) { const r = document.createRange(); r.selectNodeContents(this); r.collapse(false);
     const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
 }"""
+#: The file input `upload` gives files to, from the element the agent named (`Browsers._t_upload`): itself, the one a
+#: label is for, the one inside it -- null for any other (a styled button: clicked, its page's file chooser answered).
+FILE_INPUT_JS = r"""function () {
+  const file = (e) => e && e.localName === 'input' && e.type === 'file' ? e : null;
+  const inside = this.querySelectorAll ? [...this.querySelectorAll('input[type=file]')] : [];
+  return file(this) || file(this.control) || file(this.closest && this.closest('label') && this.closest('label').control)
+    || (inside.length === 1 ? inside[0] : null);
+}"""
+#: The page's one file input, shown or not: itself, else how many it has.
+ONE_FILE_INPUT_JS = "(() => { const all = document.querySelectorAll('input[type=file]'); return all.length === 1 ? all[0] : all.length; })()"
 #: What a drop-down is, to choose in it (`Browsers._t_select`): a <select>; a field one types into (a combobox's
 #: input: its options filtered by the text); a list holding its options; or else an element opening them when clicked.
 KIND_JS = r"""function () {

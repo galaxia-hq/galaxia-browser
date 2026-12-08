@@ -513,7 +513,7 @@
  },
  {
   "name": "tabs",
-  "description": "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1).",
+  "description": "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1, or `url`: text its address or title holds).",
   "input_schema": {
    "type": "object",
    "properties": {
@@ -838,7 +838,7 @@
  },
  {
   "name": "upload",
-  "description": "Give a file input files from this machine.",
+  "description": "Give files from this machine to a file input, or to the button or label a page opens its file chooser from; with no `ref`, to the page's only file input (even hidden).",
   "input_schema": {
    "type": "object",
    "properties": {
@@ -882,7 +882,6 @@
     }
    },
    "required": [
-    "ref",
     "paths",
     "expect"
    ]

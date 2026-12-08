@@ -116,7 +116,12 @@ SEARCH = "https://www.google.com/search?q="   # where words typed in the address
 TYPED_WAIT = 30.0           # seconds within which a page opened in a tab is the one the user typed in its address bar
 LOAD_WAIT = 15.0            # the most an action waits for the page it started loading
 SCHEMES = ("light", "dark")   # the platform's theme as shown, its Browsers' pages' prefers-color-scheme
-SETTLE = 0.25               # seconds after an action before what it did is looked at
+SETTLE = 0.25               # seconds after an action at least, before what it did is looked at (`Browsers._settle`):
+QUIET_DOM = 0.4             # then until the page's elements have not changed for so long since it, no request of its
+                            # running (a debounced search's starts ~0.3 s after the typing),
+SETTLE_MOST = 3.0           # ... for at most so long, from the action
+MAX_REPORT = 4_000          # the most characters of what an action changed on the page, or of a page it opened
+NEW_PAGE_SHARE = 0.6        # a page with more of its lines new or changed than this since the agent looked: told whole
 WAIT_EVERY = 0.25           # seconds between looks at what a wait waits for (`Browsers._wait`)
 WAIT_DEFAULT = 30.0         # the most seconds a wait waits, unless it says
 WAIT_MOST = 280.0           # ... and at most: Galaxia waits 300 s for an app's tool call (its backends' CALL_WAIT)
@@ -1299,6 +1304,10 @@ class Browser:
         self.acted_on: Optional[Tuple[str, Tab, int]] = None   # the ref the agent's action now is on, its tab and node
         self.named: Dict[str, Tuple[str, str]] = {}      # "e12" -> its (role, name) in the agent's last snapshot of it
         self.worlds: Dict[str, int] = {}                 # a tab's target -> the context its page's checks run in
+        self.seen: Dict[str, dict] = {}                  # a tab's target -> what the agent last saw of its page, by
+                                                         # its snapshot and what its actions were told changed since:
+                                                         # {lines: {key: (text, parent's key)}, url, tabs} (`_changes`)
+        self.mutated = False                             # its last script changed the page's elements (`_t_evaluate`)
         self.refs: Dict[str, Tuple[str, int]] = {}       # "e12" -> (target, backend node id)
         self.ref_of: Dict[Tuple[str, int], str] = {}
         self.ref_n = 0
@@ -3098,6 +3107,7 @@ class Browser:
                     del self.ref_of[self.refs.pop(ref)]
                     self.named.pop(ref, None)
             self.worlds.pop(target, None)
+            self.seen.pop(target, None)
 
     def _ref(self, target: str, node: int, named: Optional[Tuple[str, str]] = None) -> str:
         """The element's ref; `named`: its (role, name) as the snapshot showed it, kept for the check an action on it
@@ -3277,6 +3287,15 @@ def _site(url: str) -> str:
 
 #: The tools that only look at the page: shown as they look ("Looking at the page"), with no pause.
 READS = frozenset({"snapshot", "screenshot", "console"})
+#: The tools whose result tells what they changed on the page (`Browsers._told_changes`).
+REPORTS = frozenset({"click", "type", "press", "select", "hover", "scroll", "navigate", "back", "forward", "reload", "tabs",
+                     "evaluate", "upload", "dialog", "wait"})
+
+
+def _bare(line: str) -> str:
+    """An outline's line as compared with what the agent saw (`Browsers._changes`): but for its focus, which moves
+    with every click."""
+    return line.replace(" (focused)", "").replace("focused, ", "").replace(", focused", "")
 
 
 def _cue(name: str, args: dict) -> dict:
@@ -4105,8 +4124,10 @@ def instructions() -> str:
         "After you change something through another tool, open or reload its page in the browser if the page does not "
         "update on its own, so the user sees the result there.\n\n"
         "## Using the page\n\n"
-        "- `snapshot` shows the page's elements, each with a ref ([e12]); act on an element by its ref. What you do may "
-        "change the page: take a new snapshot before acting on what you have not seen.\n"
+        "- `snapshot` shows the page's elements, each with a ref ([e12]); act on an element by its ref. Each action's "
+        "result tells what it changed once the page settled -- the elements new (+), changed (~) and gone, with their "
+        "refs, also what the user or the page changed meanwhile -- or, for another page, that page (its first "
+        f"{MAX_REPORT:,} characters): take a snapshot only for what that leaves out.\n"
         "- A ref that stopped working means the page changed (by you, the user, or the page itself): take a new snapshot.\n"
         "- To search a site whose search address you know (https://www.google.com/search?q=..., a site's own ?q= "
         "page), `navigate` to that address instead of typing into its search box: one call, and some sites -- Google "
@@ -4143,8 +4164,8 @@ def instructions() -> str:
         "switching to or closing tab 3, that it is still the tab you mean -- `[{\"tab\": 3, \"js\": \"location.hostname "
         "=== 'www.google.com'\"}]`, as the user may have closed, opened or moved tabs.\n"
         "- A check that is always true, or only says the element exists, protects nothing. Don't weaken or drop a "
-        "check to get past it: when one fails, the user changed something -- take a new snapshot, see what they did, "
-        "and decide again (ask them if their change makes the task unclear).\n"
+        "check to get past it: when one fails, the user changed something -- see what they did, in what its result "
+        "tells changed, and decide again (ask them if their change makes the task unclear).\n"
         "- An action is also refused if its element's role or name is not what your snapshot showed: the page put "
         "something else there.\n\n"
         "## Several actions in one call\n\n"
@@ -4153,8 +4174,8 @@ def instructions() -> str:
         "boxes, then submitting -- do them in one `steps` call, not one call each. Each step is a tool's call as you "
         "would make it alone, with its own `expect`; in it, also check what the steps before it should have done (the "
         "field you typed into holds your text, the menu you opened is open), so a step that went wrong stops the rest. "
-        "The steps run in order and stop at the first that is not done. Pass `snapshot: true` to get the page after "
-        "them instead of taking a snapshot in another call. Steps can act only on elements you have seen: end them "
+        "The steps run in order and stop at the first that is not done; the result tells what they changed, once, after "
+        "them. Steps can act only on elements you have seen: end them "
         "at a step that opens another page, and look at it before going on.\n\n"
         "While the user watches, each action is shown to them a moment before it is done, and they can stop you with "
         "Esc. Then every action on the page is refused until their next message: tell them where you stopped, and "
@@ -4232,8 +4253,20 @@ EXPECT = {"type": "array", "minItems": 1, "maxItems": MAX_CHECKS,
 LITERAL = re.compile(r"\s*!*\s*(?:true|false|null|undefined|\d+(?:\.\d+)?|'[^']*'|\"[^\"]*\"|`[^`$]*`)\s*;?\s*")
 #: Run in a check's world, on its `ref`'s element: kept for the check to have as `el`.
 EXPECT_EL_JS = "function () { globalThis.__agExpectEl = this; }"
+#: In the checks' world: when the page's elements last changed, and how many times (`globalThis.__agQuiet`: {at, n}),
+#: kept from the first check on -- so that once an action is done it is known when the page settled (`_settle`), and
+#: whether a script changed anything (`_t_evaluate`). Its elements, their text, and the attributes that change what
+#: they are or show; not style, which animations change all the time.
+QUIET_ON_JS = r"""if (!globalThis.__agQuiet) { const q = globalThis.__agQuiet = {at: performance.now(), n: 0};
+  new MutationObserver(() => { q.at = performance.now(); q.n++; }).observe(document, {subtree: true, childList: true,
+    characterData: true, attributes: true, attributeFilter: ['class', 'hidden', 'disabled', 'open', 'value', 'checked',
+    'selected', 'aria-expanded', 'aria-selected', 'aria-checked', 'aria-pressed', 'aria-hidden', 'aria-disabled',
+    'aria-busy']}); }"""
+#: {quiet: ms since the page's elements last changed, n: changes so far} (QUIET_ON_JS).
+QUIET_JS = "(() => { " + QUIET_ON_JS + " const q = globalThis.__agQuiet; return {quiet: performance.now() - q.at, n: q.n}; })()"
 #: A check (%s: its expression, as JSON): {ok, now -- what its `el` reads, never a password}. No waiting in it.
 EXPECT_JS = r"""(() => {
+  """ + QUIET_ON_JS.replace("%", "%%") + r"""
   const el = globalThis.__agExpectEl; globalThis.__agExpectEl = undefined;
   const v = eval(%s);
   if (v && typeof v.then === 'function') throw new Error('it gave a promise: a check may not wait (no await, no promise)');
@@ -4418,12 +4451,13 @@ TOOLS = [
     _tool("steps", "Several actions in one call, done in order: each step a call of one of these tools, as you would "
           "make it alone -- {\"tool\": \"type\", \"ref\": \"e3\", \"text\": \"Jane\", \"expect\": [...]} -- its own "
           "`expect` run right before it, which may also check what the steps before it should have done (the field "
-          "now holds the text typed). It stops at the first step not done: the steps after it are not run. "
-          "`snapshot`: the page's snapshot after them, done or not.",
+          "now holds the text typed). It stops at the first step not done: the steps after it are not run. Its "
+          "result tells what they changed on the page, once, after them.",
           {"steps": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS,
                      "items": {"type": "object", "required": ["tool"],
                                "properties": {"tool": {"type": "string", "enum": sorted(STEP_TOOLS)}}}},
-           "snapshot": {"type": "boolean", "description": "the page's snapshot after the steps"}}, ["steps"]),
+           "snapshot": {"type": "boolean", "description": "the whole page after them instead of what they changed: "
+                                                         "only if you need all of it"}}, ["steps"]),
 ]
 
 
@@ -4953,11 +4987,12 @@ class Browsers:
             if listed:
                 self._done(b, name, args, ctx, got, begun)
             got = self._meanwhile(b, got, begun) if acts else got
-            return self._then(b, got, then) if then is not None and not got.get("isError") else got
+            got = self._then(b, got, then) if then is not None and not got.get("isError") else got
+            return self._told_changes(b, name, args, got)
         except BrowserError as exc:
             if listed and formed:                        # (a call missing its checks: the agent's slip, not shown)
                 self._refused(b, name, args, ctx, str(exc))
-            return _result(str(exc), error=True)
+            return self._told_changes(b, name, args, _result(str(exc), error=True))
         finally:
             b.acted_on = None
             self._let_go(b)
@@ -5012,8 +5047,19 @@ class Browsers:
                 break
         if snapshot:
             snap = self.call(key, "snapshot", {})
+            out = [{**c, "text": c["text"].replace("Take a new snapshot, and decide again.",
+                                                   "Decide again from the page after them, below.")}
+                   if c.get("type") == "text" else c for c in out]
             out.append({"type": "text", "text": "The page after them:\n" + "\n".join(
                 c.get("text", "") for c in snap.get("content") or [] if c.get("type") == "text")})
+        else:                                            # what they changed, told once (`_told_changes`)
+            b = self.get(key)
+            report = self._changes(b, b.tab())
+            if report:
+                out = [{**c, "text": c["text"].replace("Take a new snapshot, and decide again.",
+                                                       "Decide again from the page as it is now, below.")}
+                       if c.get("type") == "text" else c for c in out]
+                out.append({"type": "text", "text": report})
         return {"content": out, **({"isError": True} if failed else {})}
 
     def _lead_in(self, b: Browser, name: str, args: dict) -> None:
@@ -5237,6 +5283,214 @@ class Browsers:
             return bool(value.get("ok")), str(value.get("now") or "")
         return "it could not be run", ""
 
+    def _quiet(self, cdp: Cdp, b: Browser, tab: Tab) -> Optional[dict]:
+        """{quiet: ms since the page's elements last changed, n: how many times they have} (QUIET_JS, in the checks'
+        world) -- None if the page can't say: a dialog open, the page busy or gone."""
+        if tab.dialog:
+            return None
+        for again in (False, True):
+            ctx = b.worlds.get(tab.target)
+            try:
+                if ctx is None:
+                    ctx = cdp.call("Page.createIsolatedWorld", {"frameId": tab.target, "worldName": EXPECT_WORLD},
+                                   tab.session, timeout=EXPECT_WAIT)["executionContextId"]
+                    b.worlds[tab.target] = ctx
+                got = cdp.call("Runtime.evaluate", {"expression": QUIET_JS, "contextId": ctx, "returnByValue": True,
+                                                    "timeout": EXPECT_TIME}, tab.session, timeout=EXPECT_WAIT)
+            except Unanswered:
+                return None
+            except CdpError:
+                b.worlds.pop(tab.target, None)           # its world gone with the page it was made in: made again
+                if again:
+                    return None
+                continue
+            v = (got.get("result") or {}).get("value")
+            return v if isinstance(v, dict) else None
+        return None
+
+    def _settle(self, b: Browser, tab: Tab, begun: Optional[float] = None, least: float = SETTLE) -> bool:
+        """After an action (done at `begun`), until its page has settled: at least `least` seconds, then until none of
+        its elements has changed for QUIET_DOM seconds, nor since the action that long (`_quiet`), it is not loading
+        and no request of its is running (but long-lived ones) -- at most SETTLE_MOST seconds from the action. False
+        if it was still changing then."""
+        begun = begun or time.time()
+        end = begun + SETTLE_MOST
+        if least > 0:
+            time.sleep(least)
+        cdp = self.chrome.cdp()
+        while True:
+            if tab.dialog or b.halt.is_set():
+                return True
+            q = self._quiet(cdp, b, tab)
+            now = time.time()
+            quiet = min(q.get("quiet", 0), (now - begun) * 1000) if q is not None else QUIET_DOM * 1000
+            if quiet >= QUIET_DOM * 1000 and not tab.loading and not tab.running(now):   # (its page not saying:
+                return True                              # by its requests alone)
+            if now >= end:
+                return False
+            time.sleep(min(0.1, max(0.0, end - now)))
+
+    def _outline_of(self, b: Browser, tab: Tab, start: Optional[int] = None) -> List[Tuple[str, int, str, str]]:
+        """The tab's page as the snapshot's outline (`_entries`), each element given a ref, its role and name kept
+        for the check an action on it makes (`Browser._ref`); `start`: only that element's part."""
+        nodes = self.chrome.cdp().call("Accessibility.getFullAXTree", {}, tab.session).get("nodes") or []
+        shown = {n["backendDOMNodeId"]: ((n.get("role") or {}).get("value") or "", (n.get("name") or {}).get("value") or "")
+                 for n in nodes if n.get("backendDOMNodeId")}
+        return _entries(nodes, lambda node: b._ref(tab.target, node, shown.get(node)), start)
+
+    def _head(self, b: Browser, tab: Tab) -> List[str]:
+        """A snapshot's first lines: the page's title and address, the tabs (if more than one), where it is scrolled."""
+        try:
+            pos = self.chrome.cdp().call("Runtime.evaluate", {"returnByValue": True, "expression":
+                                         "[scrollX, scrollY, innerWidth, innerHeight, document.documentElement.scrollWidth, "
+                                         "document.documentElement.scrollHeight]"}, tab.session,
+                                         timeout=EXPECT_WAIT)["result"]["value"]
+        except (BrowserError, KeyError, TypeError):
+            pos = None
+        b._retitle(tab)                                  # its title as the page has it now (Chrome tells no change)
+        head = [f"page: {tab.title or '(no title)'} — {tab.url}" + (" (loading)" if tab.loading else "")]
+        tabs = self._tabs_line(b)
+        if tabs:
+            head.append(tabs)
+        if pos:
+            head.append(f"viewport {pos[2]}×{pos[3]}, scrolled to ({pos[0]}, {pos[1]}) of {pos[4]}×{pos[5]}")
+        return head
+
+    def _tabs_line(self, b: Browser) -> str:
+        with b.lock:
+            tabs, active = list(b.tabs), b.active
+        if len(tabs) < 2:
+            return ""
+        return "tabs: " + "; ".join(f"{i + 1}{'*' if i == active else ''} {t.title or t.url}" for i, t in enumerate(tabs))
+
+    def _saw(self, b: Browser, tab: Tab, entries: list, whole: bool = True) -> None:
+        """What the agent was shown of the tab's page: all of it (`whole`), or a part, taken in with what it saw before
+        -- what the next action's changes are told against (`_changes`)."""
+        lines = {k: (t, p) for k, _, t, p in entries}
+        with b.lock:
+            b.snapped = time.time()
+            was = b.seen.get(tab.target)
+            if whole or was is None:
+                b.seen[tab.target] = {"lines": lines, "url": tab.url, "tabs": self._tabs_line(b)}
+            else:
+                was["lines"].update(lines)
+
+    def _page(self, b: Browser, tab: Tab, entries: list, most: int) -> str:
+        """The page as a snapshot shows it -- its first lines (`_head`), then its outline -- cut at `most` characters."""
+        text = "\n".join(self._head(b, tab) + [""] + ["  " * d + t for _, d, t, _ in entries])
+        if len(text) > most:
+            cut = text[:most].rsplit("\n", 1)[0]
+            text = cut + f"\n… {text[len(cut):].count(chr(10))} more lines: snapshot for the rest, or a part (`ref`)"
+        return text
+
+    def _changes(self, b: Browser, tab: Tab, quiet: bool = False) -> str:
+        """What changed on the tab's page since the agent last saw it (`Browser.seen`: its snapshot, and the changes it
+        was told since), element by element: those new (+) or changed (~), each under the unchanged element they are
+        in, and those gone -- cut at MAX_REPORT characters. The whole page (`_page`), cut so, if the agent never saw it,
+        or most of it is new: a page another opened in its place. Nothing changed: so said, or nothing (`quiet`).
+        Taken as what the agent has seen now (`_saw`)."""
+        if tab.dialog:
+            return ""
+        try:
+            entries = self._outline_of(b, tab)
+        except BrowserError:
+            return ""
+        with b.lock:
+            base = b.seen.get(tab.target)
+        lines = base["lines"] if base else {}
+        marks = [("+" if k not in lines else "~" if _bare(lines[k][0]) != _bare(t) else " ") for k, _, t, _ in entries]
+        changed = sum(m != " " for m in marks)
+        if not lines or (changed > NEW_PAGE_SHARE * len(entries) and len(entries) > 5):
+            self._saw(b, tab, entries)
+            return "The page now:\n" + self._page(b, tab, entries, MAX_REPORT)
+        now = {k for k, _, _, _ in entries}
+        gone = [k for k in lines if k not in now]
+        url_was, tabs_was = base.get("url"), base.get("tabs")
+        self._saw(b, tab, entries)
+        out = []
+        if tab.url != url_was:
+            out.append(f"The address is now {tab.url}.")
+        tabs = self._tabs_line(b)
+        if tabs != tabs_was and tabs:
+            out.append(tabs[0].upper() + tabs[1:] + ".")
+        if changed:
+            out.append("What changed on the page since you last saw it (+ new, ~ changed; a line unmarked: the "
+                       "unchanged element they are in):")
+            at = {k: (d, t) for k, d, t, _ in entries}
+            mark_of = {k: m for (k, _, _, _), m in zip(entries, marks)}
+            put = set()
+            for (k, d, t, parent), m in zip(entries, marks):
+                if m == " ":
+                    continue
+                if parent and mark_of.get(parent) == " " and parent not in put:
+                    put.add(parent)
+                    out.append("  " + "  " * at[parent][0] + at[parent][1])
+                out.append(f"{m} " + "  " * d + t)
+        if gone:
+            gone_set = set(gone)
+            tops = [k for k in gone if lines[k][1] not in gone_set]
+            kids: Dict[str, List[str]] = {}
+            for k in gone:
+                kids.setdefault(lines[k][1], []).append(k)
+
+            def words(k: str, depth: int = 0) -> str:  # a gone element's first text, to say which it was
+                for c in kids.get(k, []) if depth < 6 else []:
+                    t = lines[c][0]
+                    if t.startswith("- text: "):
+                        return t[len("- text: "):]
+                    t = words(c, depth + 1)
+                    if t:
+                        return t
+                return ""
+
+            said = []
+            for k in tops[:5]:
+                t = lines[k][0][2:] if lines[k][0].startswith("- ") else lines[k][0]
+                w = "" if '"' in t.split("[", 1)[0] else words(k)
+                said.append(t + (f" {w}" if w else ""))
+            more = len(tops) - len(said)
+            inner = len(gone) - len(tops)
+            out.append("Gone: " + "; ".join(said) + (f"; and {more} more" if more else "")
+                       + (f" (and {inner} element{'s' if inner != 1 else ''} inside {'them' if len(tops) > 1 else 'it'})"
+                          if inner else "") + ".")
+        if not out:
+            return "" if quiet else "The page shows no change."
+        text = "\n".join(out)
+        if len(text) > MAX_REPORT:
+            cut = text[:MAX_REPORT].rsplit("\n", 1)[0]
+            text = cut + f"\n… {text[len(cut):].count(chr(10))} more lines: take a snapshot for them"
+        return text
+
+    def _told_changes(self, b: Browser, name: str, args: dict, got: dict) -> dict:
+        """A tool's result, with what it changed on the page (`_changes`), once settled -- an action's (REPORTS), done
+        or refused for what the page shows (told it so: no snapshot needed to decide again); a wait's; a script's
+        only if it changed the page's elements. Not within `steps`, whose result tells it once, after them (`_play`)."""
+        if b.playing or name not in REPORTS:
+            return got
+        if name == "wait" and not any(args.get(k) for k in ("until", "text", "loaded", "idle")):
+            return got                                   # (a pause)
+        if name == "tabs" and ((args.get("action") or "list") == "list" or b.tab().target not in b.seen):
+            return got                                   # (a tab opened, or never looked at: as now)
+        said = "\n".join(c.get("text", "") for c in got.get("content") or [] if c.get("type") == "text")
+        if got.get("isError"):
+            if "new snapshot" not in said and "take a snapshot" not in said or "Wait, then take" in said:
+                return got                               # (a page too busy to answer: not asked again now)
+            report = self._changes(b, b.tab())
+            if not report:
+                return got
+            content = [{**c, "text": c["text"].replace("Take a new snapshot, and decide again.",
+                                                       "Decide again from the page as it is now, below.")}
+                       if c.get("type") == "text" else c for c in got.get("content") or []]
+            return {**got, "content": [*content, {"type": "text", "text": report}]}
+        if name == "evaluate":
+            if not b.mutated:
+                return got
+            self._settle(b, b.tab(), least=0)
+        elif name == "dialog":                           # what answering it did: settled first, as an action's is
+            self._settle(b, b.tab())
+        report = self._changes(b, b.tab(), quiet=name in ("evaluate", "wait"))
+        return {**got, "content": [*(got.get("content") or []), {"type": "text", "text": report}]} if report else got
+
     def _since(self, b: Browser, begun: float) -> str:
         """What the user did since the agent's last snapshot, to tell it: the latest SINCE_TOLD things."""
         with b.lock:
@@ -5317,12 +5571,14 @@ class Browsers:
         """What an action did, told: the page it went to, a tab it opened, a dialog it brought up -- and (`ui`: the
         Browser's `ui_n` before it) a file chooser it opened, or a drop-down or picker, whose list doesn't open."""
         self._let_go(b)
+        begun = time.time()
         time.sleep(SETTLE)
         if tab.starts > starts:
             end = time.time() + LOAD_WAIT
             while tab.loading and time.time() < end and not tab.dialog:
                 time.sleep(0.1)
             b._retitle(tab)
+        settled = self._settle(b, tab, begun, least=0)
         out = [did]
         end = time.time() + OPENED_WAIT + 3              # a tab its page asked for, opened by the platform
         while b.asked and time.time() < end:
@@ -5336,11 +5592,18 @@ class Browsers:
             while new.url in ("", "about:blank") and time.time() < end:
                 time.sleep(0.05)
             out.append(f"It opened a new tab ({now}), {'shown now' if shown else 'behind this one'}: {new.url or 'blank'}.")
+            if shown:                                    # what it shows, settled: told whole (`_told_changes`)
+                end = time.time() + LOAD_WAIT
+                while new.loading and time.time() < end and not new.dialog:
+                    time.sleep(0.1)
+                settled = self._settle(b, new, least=0)
         if tab.starts > starts:
             out.append(f"The page is now {json.dumps(tab.title)} — {tab.url}" + (" (still loading)." if tab.loading else "."))
         if tab.dialog:
             out.append(f"{_a(tab.dialog.get('type'))} dialog opened: {json.dumps(tab.dialog.get('message', ''))} -- "
                        "answer it with the dialog tool.")
+        elif not settled:
+            out.append(f"(The page was still changing {SETTLE_MOST:g} s after it.)")
         with b.lock:
             chooser, popup = tab.chooser, tab.popup
         if ui is not None and chooser and chooser["n"] > ui:
@@ -5354,37 +5617,22 @@ class Browsers:
         return _result(" ".join(out))
 
     def _t_snapshot(self, b: Browser, args: dict) -> dict:
-        tab = b.tab()
-        cdp = self.chrome.cdp()
-        start = None
+        tab, start = b.tab(), None
         if args.get("ref"):
-            tab, start, _ = b.resolve(str(args["ref"]))
-        with b.lock:
-            b.snapped = time.time()
-        nodes = cdp.call("Accessibility.getFullAXTree", {}, tab.session).get("nodes") or []
-        shown = {n["backendDOMNodeId"]: ((n.get("role") or {}).get("value") or "", (n.get("name") or {}).get("value") or "")
-                 for n in nodes if n.get("backendDOMNodeId")}
-        lines = _outline(nodes, lambda node: b._ref(tab.target, node, shown.get(node)), start)
-        try:
-            pos = cdp.call("Runtime.evaluate", {"returnByValue": True, "expression":
-                           "[scrollX, scrollY, innerWidth, innerHeight, document.documentElement.scrollWidth, "
-                           "document.documentElement.scrollHeight]"}, tab.session)["result"]["value"]
-        except (BrowserError, KeyError, TypeError):
-            pos = None
-        b._retitle(tab)                                  # its title as the page has it now (Chrome tells no change)
-        with b.lock:
-            tabs, active = list(b.tabs), b.active
-        head = [f"page: {tab.title or '(no title)'} — {tab.url}" + (" (loading)" if tab.loading else "")]
-        if len(tabs) > 1:
-            head.append("tabs: " + "; ".join(f"{i + 1}{'*' if i == active else ''} {t.title or t.url}"
-                                             for i, t in enumerate(tabs)))
-        if pos:
-            head.append(f"viewport {pos[2]}×{pos[3]}, scrolled to ({pos[0]}, {pos[1]}) of {pos[4]}×{pos[5]}")
-        text = "\n".join(head + [""] + lines)
-        if len(text) > MAX_SNAPSHOT:
-            cut = text[:MAX_SNAPSHOT].rsplit("\n", 1)[0]
-            text = cut + f"\n… {text[len(cut):].count(chr(10))} more lines: snapshot a part (`ref`), or scroll"
-        return _result(text)
+            try:
+                tab, start, _ = b.resolve(str(args["ref"]))
+            except BrowserError as exc:                  # what it was part of: changed since -- told what did
+                if " is gone" not in str(exc):
+                    raise
+                return _result(f"{_canon(args['ref'])} is gone: the page changed since you saw it.\n"
+                               + (self._changes(b, b.tab(), quiet=True) or "The page shows no other change."))
+        entries = self._outline_of(b, tab, start)
+        if start is not None and not entries:            # taken away, or hidden, since: told what changed
+            return _result(f"{_canon(args['ref'])} is not on the page now (taken away, or hidden).\n"
+                           + (self._changes(b, tab, quiet=True) or "The page shows no other change."))
+        self._saw(b, tab, entries, whole=start is None)
+        return _result(self._page(b, tab, entries, MAX_SNAPSHOT).replace(
+            "snapshot for the rest, or a part (`ref`)", "snapshot a part (`ref`), or scroll"))
 
     def _t_click(self, b: Browser, args: dict) -> dict:
         cdp, tab, _, _, label, (x, y) = self._act(b, str(args.get("ref") or ""), "clicking")
@@ -5451,13 +5699,15 @@ class Browsers:
                                                   "arguments": [{"value": values}]}, tab.session)["result"].get("value")
         if isinstance(got, str):
             raise BrowserError(f"{label}: {got}")
+        self._let_go(b)
+        self._settle(b, tab)
         return _result(f"Chose {', '.join(json.dumps(v) for v in got)} in {label}.")
 
     def _t_hover(self, b: Browser, args: dict) -> dict:
         cdp, tab, _, _, label, (x, y) = self._act(b, str(args.get("ref") or ""), "hovering over")
         cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}, tab.session)
         self._let_go(b)
-        time.sleep(SETTLE)
+        self._settle(b, tab)
         return _result(f"The mouse is over {label}.")
 
     def _t_scroll(self, b: Browser, args: dict) -> dict:
@@ -5477,7 +5727,7 @@ class Browsers:
         dx, dy = {"up": (0, -amount), "down": (0, amount), "left": (-amount, 0), "right": (amount, 0)}.get(direction or "down")
         cdp.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}, tab.session)
         self._let_go(b)
-        time.sleep(SETTLE + 0.2)
+        self._settle(b, tab, least=SETTLE + 0.2)
         pos = cdp.call("Runtime.evaluate", {"returnByValue": True, "expression":
                        "[scrollX, scrollY, document.documentElement.scrollHeight]"}, tab.session)["result"].get("value")
         return _result(f"Scrolled {direction or 'down'}" + (f": the page is at ({pos[0]}, {pos[1]}) of height {pos[2]}." if pos else "."))
@@ -5600,6 +5850,8 @@ class Browsers:
             self._unchanged(b, cdp, tab, node, _canon(args["ref"]))
             b.acting_on("running a script", b.box_of(cdp, tab, node))   # its element outlined
         self._let_go(b)                                  # it may run a while: the user's input not held up by it
+        before = self._quiet(cdp, b, tab)                # whether it changes the page's elements (`_told_changes`)
+        b.mutated = False
         if args.get("ref"):
             got = cdp.call("Runtime.callFunctionOn", {"objectId": obj, "returnByValue": True, "awaitPromise": True,
                                                       "functionDeclaration": "async function () { const el = this; "
@@ -5616,6 +5868,8 @@ class Browsers:
         if got.get("exceptionDetails"):
             d = got["exceptionDetails"]
             raise BrowserError(((d.get("exception") or {}).get("description") or d.get("text") or "it threw")[:MAX_EVAL])
+        after = self._quiet(cdp, b, tab)
+        b.mutated = after is None or before is None or after.get("n") != before.get("n")
         r = got.get("result") or {}
         value = r.get("value") if "value" in r else r.get("description", r.get("type"))
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
@@ -5744,6 +5998,8 @@ class Browsers:
                 tab.chooser = None
         if answered:
             b._publish()
+        self._let_go(b)
+        self._settle(b, tab)
         return _result(f"Gave {label} {len(paths)} file{'s' if len(paths) != 1 else ''}.")
 
 
@@ -5873,18 +6129,30 @@ def _outline(nodes: list, ref: Callable[[int], str], start: Optional[int] = None
     """Chrome's accessibility tree as an outline: one line per element worth naming (its role, name, value and state,
     and a ref), the text of the page as text lines; nameless wrappers and what Chrome ignores left out, their insides
     kept."""
+    return ["  " * depth + text for _, depth, text, _ in _entries(nodes, ref, start)]
+
+
+def _entries(nodes: list, ref: Callable[[int], str], start: Optional[int] = None) -> List[Tuple[str, int, str, str]]:
+    """The outline's lines (`_outline`), each (its key, its depth, its text, its parent's key): the key its element's
+    node (its backend node: a ref's too), so what the agent saw is compared with the page now element by element
+    (`Browsers._changes`)."""
     by_id = {n["nodeId"]: n for n in nodes if "nodeId" in n}
     root = None
     if start is not None:
         root = next((n for n in nodes if n.get("backendDOMNodeId") == start), None)
+        if root is None:                                 # not on the page now: taken away, or hidden
+            return []
     if root is None:
         root = next((n for n in nodes if not n.get("parentId")), nodes[0] if nodes else None)
-    out: List[str] = []
+    out: List[Tuple[str, int, str, str]] = []
     if root is None:
         return out
 
     def val(x):
         return (x or {}).get("value")
+
+    def key(n: dict) -> str:
+        return str(n["backendDOMNodeId"]) if n.get("backendDOMNodeId") else "ax" + str(n.get("nodeId"))
 
     def flat(n: dict) -> List[dict]:
         """The nodes shown in n's place: n, or -- a wrapper -- what it holds."""
@@ -5893,14 +6161,14 @@ def _outline(nodes: list, ref: Callable[[int], str], start: Optional[int] = None
             return [x for c in n.get("childIds") or [] if c in by_id for x in flat(by_id[c])]
         return [n]
 
-    def walk(n: dict, depth: int, parent_name: str, near: frozenset = frozenset()) -> None:
+    def walk(n: dict, depth: int, parent_name: str, near: frozenset, parent: str) -> None:
         role, name = val(n.get("role")) or "", (val(n.get("name")) or "").strip()
         if role == "StaticText":
             text = " ".join(name.split())
             if text and text not in parent_name and text not in near:
-                out.append("  " * depth + f"- text: {json.dumps(text[:300], ensure_ascii=False)}")
+                out.append((key(n), depth, f"- text: {json.dumps(text[:300], ensure_ascii=False)}", parent))
             return
-        line = "  " * depth + f"- {role}"
+        line = f"- {role}"
         if name:
             line += " " + json.dumps(" ".join(name.split())[:200], ensure_ascii=False)
         node = n.get("backendDOMNodeId")
@@ -5913,15 +6181,15 @@ def _outline(nodes: list, ref: Callable[[int], str], start: Optional[int] = None
         v = val(n.get("value"))
         if v not in (None, "") and role not in ("link",):
             line += f": {json.dumps(str(v)[:200], ensure_ascii=False)}"
-        out.append(line)
+        out.append((key(n), depth, line, parent))
         if role not in FIELDS:
             shown = [x for c in n.get("childIds") or [] if c in by_id for x in flat(by_id[c])]
             names = frozenset(" ".join((val(x.get("name")) or "").split()) for x in shown if val(x.get("role")) != "StaticText")
             for k in shown:
-                walk(k, depth + 1, name, names)
+                walk(k, depth + 1, name, names, key(n))
 
     shown = flat(root)
     names = frozenset(" ".join((val(x.get("name")) or "").split()) for x in shown if val(x.get("role")) != "StaticText")
     for k in shown:
-        walk(k, 0, "", names)
+        walk(k, 0, "", names, "")
     return out

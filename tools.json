@@ -826,7 +826,7 @@
  },
  {
   "name": "steps",
-  "description": "Several actions in one call, done in order: each step a call of one of these tools, as you would make it alone -- {\"tool\": \"type\", \"ref\": \"e3\", \"text\": \"Jane\", \"expect\": [...]} -- its own `expect` run right before it, which may also check what the steps before it should have done (the field now holds the text typed). It stops at the first step not done: the steps after it are not run. `snapshot`: the page's snapshot after them, done or not.",
+  "description": "Several actions in one call, done in order: each step a call of one of these tools, as you would make it alone -- {\"tool\": \"type\", \"ref\": \"e3\", \"text\": \"Jane\", \"expect\": [...]} -- its own `expect` run right before it, which may also check what the steps before it should have done (the field now holds the text typed). It stops at the first step not done: the steps after it are not run. Its result tells what they changed on the page, once, after them.",
   "input_schema": {
    "type": "object",
    "properties": {
@@ -865,7 +865,7 @@
     },
     "snapshot": {
      "type": "boolean",
-     "description": "the page's snapshot after the steps"
+     "description": "the whole page after them instead of what they changed: only if you need all of it"
     }
    },
    "required": [

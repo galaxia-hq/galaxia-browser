@@ -1671,7 +1671,8 @@ class WaitTest(ChromeBase):
     def test_the_wait_tool_until_its_checks_text_and_idle(self):
         got = self.call("wait", text="ready", seconds=10)
         self.assertRegex(self.said(got), r"^Met after \d+\.\d s: \"ready\" to show\. The page is \"Gmail API ready\"")
-        self.text("click", ref=self.enable)              # its request runs 1.5 s
+        with mock.patch.object(browser, "SETTLE_MOST", 0.5):   # (an action waits for its page's requests, a while)
+            self.text("click", ref=self.enable)          # its request runs 1.5 s
         self.assertEqual(self.b.tab().running(time.time())[0].split("?")[0][-5:], "/slow")
         begun = time.time()
         said = self.text("wait", idle=True, seconds=10)
@@ -1930,7 +1931,8 @@ class ToldTest(ChromeBase):
         self.assertTrue(self.middle(delete)[0] < a["box"][0] + a["box"][2] < width / 2, (a["box"], width))
         self.assertEqual(self.b.where(a["i"]), a["box"])                    # where it is now: the same
         self.call("click", ref=delete, expect=[{"js": "document.title === 'Elsewhere'"}])
-        self.assertEqual(self.told()["text"], """Didn't click "Delete": the page is not as it expected (you clicked button "Sort in place")""")
+        self.assertEqual(self.told()["text"], """Didn't click "Delete": the page is not as it expected (the page changed by itself)""")
+        # (the sort was told the agent with its first refusal, with the page as it is now: no news since)
         self.assertIsNone(self.told()["box"])
 
     def test_an_element_the_page_renamed_is_said_and_outlined(self):
@@ -2060,6 +2062,131 @@ class StepsTest(ChromeBase):
         listed = {t["name"]: t for t in browser.TOOLS}
         self.assertEqual(listed["steps"]["inputSchema"]["required"], ["steps"])
         self.assertIn("## Several actions in one call", browser.instructions())
+
+
+ORDERS = """<!doctype html><title>Orders</title><h1>Orders</h1>
+<label>Email <input id=email></label>
+<ul id=list><li>Order #1 <button onclick="this.parentElement.remove()">Remove</button></li>
+<li>Order #2 <button onclick="this.parentElement.remove()">Remove</button></li></ul>
+<button onclick="add('Order #3')">Add</button>
+<button onclick="let i = 0; const t = setInterval(() => { add('Batch ' + (++i)); if (i === 6) clearInterval(t); }, 150)">Add six</button>
+<button onclick="setTimeout(() => add('Order #4'), 700)">Add later</button>
+<button onclick="setInterval(() => out.textContent = Date.now(), 100)">Tick</button>
+<button>Nothing</button> <a href="two.html">Next page</a> <p id=out></p>
+<script>function add(t) { const li = document.createElement('li'); li.textContent = t; list.append(li); }</script>"""
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class ChangesTest(ChromeBase):
+    """An action's result tells what it changed on the page once it settled, against what the agent last saw: its
+    snapshot, and what it was told since (`_changes`) -- so it takes no snapshot after each action."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("two.html", "<!doctype html><title>Two</title><h1>Page two</h1>"
+                   + "".join(f"<p>Paragraph {i}</p>" for i in range(200)))
+        self.text("navigate", url=self.write("orders.html", ORDERS))
+        self.outline = self.text("snapshot")
+
+    def said(self, name: str, **args) -> str:
+        got = self.call(name, **args)
+        return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+    def button(self, name: str) -> str:
+        return self.ref(self.outline, f'button "{name}"')
+
+    def test_what_is_new_or_changed_under_where_it_is_what_went_and_nothing(self):
+        said = self.said("click", ref=self.button("Add"))
+        self.assertIn("What changed on the page since you last saw it", said)
+        self.assertIn('  - list [', said)                                 # where: unmarked
+        self.assertIn('+   - listitem [', said)
+        self.assertIn('+     - text: "Order #3"', said)
+        told = said.split("What changed", 1)[1]
+        self.assertNotIn("Order #1", told)                                # the rest as it was: not told again
+        self.assertNotIn('button "Add"', told)                            # its focus moved, nothing more
+        said = self.said("click", ref=self.button("Remove"))
+        self.assertIn('Gone: listitem [', said)
+        self.assertIn('"Order #1" (and ', said)                          # which: by its text
+        self.assertIn("The page shows no change.", self.said("click", ref=self.button("Nothing")))
+        said = self.said("type", ref=self.ref(self.outline, 'textbox "Email'), text="a@b.c")
+        self.assertIn('~ - textbox "Email" [', said)
+        self.assertIn(': "a@b.c"', said)
+
+    def test_what_the_user_or_the_page_changed_meanwhile_is_told_too(self):
+        self.js("document.getElementById('email').value = 'theirs@x.org'; document.querySelector('h1').textContent = 'My orders'")
+        said = self.said("click", ref=self.button("Nothing"))
+        self.assertIn('~ - textbox "Email" [', said)
+        self.assertIn('"theirs@x.org"', said)
+        self.assertIn('~ - heading "My orders"', said)
+
+    def test_it_waits_for_the_page_to_settle_and_says_so_when_it_does_not(self):
+        said = self.said("click", ref=self.button("Add six"))             # one every 0.15 s: all of them
+        self.assertTrue(all(f'"Batch {i}"' in said for i in range(1, 7)), said)
+        said = self.said("click", ref=self.button("Add later"))          # a timer, no request: not waited for...
+        self.assertNotIn("Order #4", said)
+        self.assertTrue(self.until(lambda: self.js("list.innerText.includes('Order #4')")))
+        self.assertIn('"Order #4"', self.said("click", ref=self.button("Nothing")))   # ... told with the next
+        with mock.patch.object(browser, "SETTLE_MOST", 1.0):
+            begun = time.time()
+            said = self.said("click", ref=self.button("Tick"))            # it never settles
+        self.assertIn("(The page was still changing 1 s after it.)", said)
+        self.assertLess(time.time() - begun, 2.5)
+
+    def test_another_page_is_told_whole_cut_to_size(self):
+        with mock.patch.object(browser, "MAX_REPORT", 600):
+            said = self.said("click", ref=self.ref(self.outline, 'link "Next page'))
+        self.assertIn('The page is now "Two"', said)
+        self.assertIn("The page now:\npage: Two", said)
+        self.assertIn('- heading "Page two"', said)
+        self.assertIn("more lines: snapshot for the rest, or a part (`ref`)", said)
+        self.assertLess(len(said.split("The page now:", 1)[1]), 700)
+        self.assertIn("What changed", self.said("evaluate", expression="document.querySelector('h1').textContent = 'Two!'",
+                                                 says="renaming the heading"))   # seen whole: changes from then on
+
+    def test_a_script_tells_only_what_it_changed(self):
+        self.assertEqual(self.said("evaluate", expression="document.title", says="reading the title"), "Orders")
+        said = self.said("evaluate", expression="document.querySelector('h1').textContent = 'All orders'",
+                         says="renaming the heading")
+        self.assertIn('~ - heading "All orders"', said)
+
+    def test_steps_tell_it_once_after_them(self):
+        got = self.bs.call(self.key, "steps", {"steps": [
+            {"tool": "click", "ref": self.button("Add"), "expect": HOLDS},
+            {"tool": "click", "ref": self.button("Remove"), "expect": HOLDS}]})
+        texts = [c["text"] for c in got["content"] if c.get("type") == "text"]
+        self.assertFalse(any("What changed" in t for t in texts[:-1]), texts)
+        self.assertIn('"Order #3"', texts[-1])
+        self.assertIn("Gone: listitem", texts[-1])
+
+    def test_a_refusal_tells_the_page_as_it_is_now(self):
+        row = self.ref(self.outline, "listitem")
+        self.js("list.firstElementChild.firstChild.textContent = 'Order #9 '")   # the row changed under the agent
+        got = self.call("click", ref=self.button("Remove"), expect=[{"ref": row, "js": "el.innerText.includes('Order #1')"}])
+        self.assertTrue(got.get("isError"))
+        said = "\n".join(c["text"] for c in got["content"])
+        self.assertIn("Decide again from the page as it is now, below.", said)
+        self.assertNotIn("Take a new snapshot", said)
+        self.assertIn('    - listitem [', said)
+        self.assertIn('~     - text: "Order #9"', said)
+        self.assertEqual(self.js("list.children.length"), 2)
+
+    def test_a_part_of_the_page_gone_tells_what_changed(self):
+        row = self.ref(self.outline, "listitem")
+        self.text("click", ref=self.button("Remove"))
+        got = self.call("snapshot", ref=row)
+        self.assertFalse(got.get("isError"), got)
+        said = got["content"][0]["text"]
+        self.assertIn(f"{row} is not on the page now (taken away, or hidden).", said)
+        self.assertIn("The page shows no other change.", said)          # (its going told already, with the click)
+        self.text("click", ref=self.ref(self.outline, 'link "Next page'))
+        said = self.call("snapshot", ref=self.button("Nothing"))["content"][0]["text"]   # its page left: refs gone
+        self.assertIn("is gone: the page changed since you saw it.", said)
+
+    def test_a_wait_met_tells_what_changed(self):
+        self.text("click", ref=self.button("Add later"))
+        said = self.said("wait", text="Order #4")
+        self.assertIn("Met after", said)
+        self.assertIn('+     - text: "Order #4"', said)
 
 
 @unittest.skipUnless(browser.available(), "no Chrome here")

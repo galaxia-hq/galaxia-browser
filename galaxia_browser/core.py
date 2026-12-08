@@ -4129,8 +4129,8 @@ def instructions() -> str:
         "scroll, navigate, back, forward, reload, evaluate, upload, and tabs to open, switch or close one) takes "
         "`expect`, and you must always pass it: checks of everything the user could have changed that your call relies "
         "on -- that would make it do the wrong thing, or the right thing to the wrong item, if it were no longer so. "
-        "Each check is a JavaScript expression run in the page right before the action, with `el` the element of its "
-        "`ref`; the action runs only if every check is true, and otherwise you are told what the page shows now and "
+        "Each check is a JavaScript expression run in the page right before the action -- about its document, location "
+        "and elements, not the page's own script variables -- with `el` the element of its `ref`; the action runs only if every check is true, and otherwise you are told what the page shows now and "
         "what the user did.\n"
         "- Write them from what you saw: the page you are on (`location.href`, the title), the item your action is "
         "for (the row, card or message it is in, by its text), the values of fields you rely on, which option or tab "
@@ -4219,20 +4219,14 @@ HALTED = ("Not done: the user stopped you (Esc).\n"
 #: What a step of `steps` may be: a tool that acts, `wait` for what one brings about, `dialog` for one it opens.
 STEP_TOOLS = ACTS | {"wait", "dialog"}
 MAX_STEPS = 20
+#: An acting tool's `expect`, in each acting tool's schema: kept short there, as every agent is given every tool's schema
+#: in each request -- the instructions ("Assume the user is using the page while you think") say how to write one.
 EXPECT = {"type": "array", "minItems": 1, "maxItems": MAX_CHECKS,
-          "description": "What this action relies on that the user could have changed: they may be using the page "
-                         "while you think and write this call. Each check runs in the page right before the action, "
-                         "which is done only if every one is true -- else you are told what is there now and what the "
-                         "user did. `js`: a JavaScript expression about the page as the user sees it (document, "
-                         "location, the elements -- not the page's own script variables), true if it is as this action "
-                         "needs; with `ref`, that element is `el`. It runs in the tab shown, or its `ref`'s; `tab` "
-                         "(its number, as `tabs` lists them): in that tab's page -- e.g. the one a `tabs` switch or "
-                         "close is for. E.g. [{\"ref\": \"e7\", \"js\": \"el.innerText.includes('Invoice #4411')\"}, "
-                         "{\"js\": \"location.pathname === '/invoices'\"}], or [{\"tab\": 3, \"js\": \"location.hostname "
-                         "=== 'mail.google.com'\"}]",
-          "items": {"type": "object", "properties": {"js": {"type": "string"}, "ref": REF,
-                                                     "tab": {"type": "integer", "minimum": 1,
-                                                             "description": "the tab whose page it runs in"}},
+          "description": "Required: checks of what this relies on that the user could have changed, run right before "
+                         "it (your instructions say how), e.g. [{\"ref\": \"e7\", \"js\": \"el.innerText.includes("
+                         "'#4411')\"}]",
+          "items": {"type": "object", "properties": {"js": {"type": "string"}, "ref": {"type": "string"},
+                                                     "tab": {"type": "integer", "minimum": 1}},
                     "required": ["js"]}}
 #: A check that is a bare value -- `true`, `1`, a string -- the same whatever the page shows: refused.
 LITERAL = re.compile(r"\s*!*\s*(?:true|false|null|undefined|\d+(?:\.\d+)?|'[^']*'|\"[^\"]*\"|`[^`$]*`)\s*;?\s*")
@@ -4391,8 +4385,8 @@ TOOLS = [
     _acting("reload", "Load the page again."),
     _tool("tabs", "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1).",
           {"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "index": {"type": "integer"},
-           "url": {"type": "string"}, "expect": {**EXPECT, "description": "needed to open, switch or close: "
-                                                         + EXPECT["description"]}, "wait": THEN_WAIT}),
+           "url": {"type": "string"}, "expect": {**EXPECT, "description": "To open, switch or close"
+                                                         + EXPECT["description"][len("Required"):]}, "wait": THEN_WAIT}),
     _tool("screenshot", "A picture of the page as shown (the user's view), or of an element; `full`: the whole page.",
           {"ref": REF, "full": {"type": "boolean"}}),
     _tool("console", "The page's console: its messages, errors and failed loads, latest last; `clear`: then forgotten.",

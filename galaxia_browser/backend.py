@@ -8,7 +8,9 @@ core.py does (module doc there):
     its agents   told what the user did there (`here.agents.tell`: the stream "Browser", said by "the user"); each
                  one's messages from the user followed (`events.on`, from its latest when it is first seen): the next
                  one puts away what the user picked and lifts a stop (`Browser.sent`) -- looked for before a tool runs
-                 too, so the call that answers it never finds the stop still there
+                 too, so the call that answers it never finds the stop still there; and the agent that set a watch
+                 (core's `watch`) told once the page shows what it waits for -- a note of kind watch_met, which
+                 wakes it (Galaxia 1.12: `noted`) -- or that it ended unmet
     settings     which Chrome, whose, and whether as video (app.toml's [[settings]]: chrome, profile, video), given
                  core at the start and as the user changes them (`core.use`)
     the desktop  app's link (`native.on_link`): the Chrome the Browsers' pages are in from then on (core's AppCdp)
@@ -28,6 +30,7 @@ Its panel's requests (its galaxia.request and galaxia.stream):
                                                -- and its bytes raw, never base64
     GET  config                                the Browser's key, folder and group
     POST input {events}, nav {url | action}, open {url}, resize {width, height, dpr}, hover {x, y}, mode {mode},
+         unwatch {id} (a watch the agent set, `core.Browsers._watch`, cancelled by the user: its agent told so),
          pick {x, y | box}, unpick {id}, dialog {accept, text}, copy {cut}, choose {n, index, value}, find {q, back,
          again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {n}, tab {action, index, url, to, muted,
          step}, stop, watch {page, visible}, where {i}, download {action: reveal | cancel {n} | folder | seen | clear}
@@ -46,12 +49,39 @@ import threading
 from typing import Any, Dict, Iterator, Optional, Tuple
 
 from galaxia_app import GalaxiaError, Invalid, NotFound, Refused, Response, connect
+from galaxia_interface.events import context_stream
 
 from galaxia_browser import core, visited
 
 SCREEN_WAIT = 15.0              # seconds the stream waits for something to send before it looks again
 KINDS = {404: "not_found", 409: "refused"}   # a BrowserError's status -> the kind of refusal its panel is told
 SEEDED = "seeded:chrome history"
+
+
+#: (1.11) What the Browser's notes are: the kind of its [[messages]] (app.toml) each says it is.
+DID = "did"
+
+
+def noted(here, text: str, channel: str, kind: str, fields: dict) -> None:
+    """`text` put in the context of the agent `channel` -- a context_stream from the stream "Browser" -- saying (1.10)
+    what it is: `kind`, one of its [[messages]] (a watch's: core.WATCH_MET, which `wakes` the agent, Galaxia 1.12:
+    the message that starts its next turn where its turn is over), its data `fields`; the Browser's own, never the
+    user's words."""
+    event = context_stream("Browser", "Browser", str(text))
+    event["payload"]["said"] = {"kind": kind, "fields": dict(fields), "by_user": False}
+    here.events.insert([event], channel=channel)
+
+
+def told(here, text: str) -> None:
+    """`text`, what the user did in the Browser, put in the context of every agent attached to it -- as the SDK's
+    agents.tell puts it, a context_stream from the stream "Browser" said by "the user" -- saying (1.11) what it is: the
+    kind DID of its [[messages]], its first line the notice's `what`, never the user's words. Built here, not by
+    agents.tell (which says no kind), so it needs nothing of the SDK but what Galaxia 1.11 has."""
+    event = context_stream("Browser", "the user", str(text))
+    first = str(text).strip().split("\n")[0][:300]
+    event["payload"]["said"] = {"kind": DID, "fields": {"what": first}, "by_user": False}
+    for channel in here.agents.attached():
+        here.events.insert([event], channel=channel)
 
 
 def setup(galaxia) -> "core.Browsers":
@@ -64,12 +94,30 @@ def setup(galaxia) -> "core.Browsers":
     followers: Dict[Tuple[str, str], Any] = {}       # (its key, an agent's channel) -> that agent's messages followed
     acted: Dict[Tuple[str, str], int] = {}           # ... the row of its message last acted on
 
-    def tell(key: str, text: str) -> None:
+    def tell(key: str, text: str, channel: Optional[str] = None, kind: Optional[str] = None,
+             fields: Optional[dict] = None) -> None:
         here = heres.get(key)
-        if here is not None:
-            here.agents.tell(text, author="the user")
+        if kind is not None and channel:
+            if here is None:                             # (a watch set before this process started: its instance bound)
+                here = galaxia.at(key)
+            noted(here, text, channel, kind, fields or {})
+        elif here is not None:
+            told(here, text)
 
-    browsers = core.Browsers(tell)
+    def open_agent(key: str, channel: str) -> Optional[bool]:
+        """Whether the agent `channel` is open (agents.state): False, the user closed it, or it is gone; None, not
+        known (core's: a watch of a closed agent ends, never waking it)."""
+        here = heres.get(key)
+        try:
+            if here is None:
+                here = galaxia.at(key)
+            return str((here.agents.state(channel) or {}).get("status") or "") != "closed"
+        except NotFound:
+            return False
+        except GalaxiaError:
+            return None
+
+    browsers = core.Browsers(tell, open_agent)
 
     def keep(here, opening: bool = False) -> None:
         """The instance a Browser of the app's (its row made, if it has none yet); at its first use in this process
@@ -123,7 +171,7 @@ def setup(galaxia) -> "core.Browsers":
         def run(here, args, caller):
             keep(here)
             caught_up(here)
-            return browsers.call(here.instance.id, name, args)
+            return browsers.call(here.instance.id, name, args, getattr(caller, "channel", None))
         return run
     for t in core.TOOLS:
         galaxia.tools.handle(t["name"], tool(t["name"]))
@@ -356,6 +404,11 @@ def setup(galaxia) -> "core.Browsers":
     def stop(here, body):
         browser(here).stop()
         return {}
+
+    @route("POST", "unwatch")
+    def unwatch(here, body):                             # the user's x on what the agent waits for them to do
+        browser(here)
+        return {"done": browsers.unwatch(here.instance.id, _text(body, "id"), "the user canceled it")}
 
     @route("POST", "watch")
     def watch(here, body):

@@ -151,9 +151,10 @@
     b.scrollCue = el("div", { class: "scroll-cue", hidden: "", "aria-hidden": "true" }),
     b.dragBox, b.hint, b.tip, b.dialog, b.chooser, b.cover);
   b.picks = el("div", { class: "bw-picks", "aria-label": "Picked in the browser", hidden: "" });
+  b.waits = el("div", { class: "bw-waits", role: "status", "aria-label": "What the agent waits for you to do", hidden: "" });
   b.feed = bwFeed(b);
   b.host = document.getElementById("app");
-  b.host.append(b.tabs, b.bar, b.stage, b.picks, b.feed.root, sayEl);
+  b.host.append(b.tabs, b.bar, b.waits, b.stage, b.picks, b.feed.root, sayEl);
   bwTabDrag(b);
   document.addEventListener("keydown", (ev) => {     // the Browser's keys while the panel has them, not the page
     if (!ev.defaultPrevented && !ev.target.closest?.(".bw-sheet") && bwKey(b, ev)) ev.preventDefault();
@@ -415,6 +416,7 @@
     if (!b.cover.hidden) b.cover.replaceChildren(...[el("div", { text: st.allow ? "Waiting for Chrome. Click Allow in its “Allow remote debugging?” dialog."
       : err ? "The browser did not open." : "Opening the browser…" }), err ? el("div", { class: "err", text: err }) : null].filter(Boolean));
     bwPicks(b);
+    bwWaits(b);
     bwUiDraw(b);
   }
   // The outline of what the agent acts on (`kind` "doing"), did ("done": flashed, then fading over 3 s), didn't
@@ -1282,6 +1284,22 @@
     b.findCount.textContent = "";
     if (NATIVE) post("find", { q: "" }).catch(() => {});   // the native page's own find ended, its marks gone
     b.stage.focus({ preventScroll: true });
+  }
+  // What the agent waits for the user to do (its watches, core.py's `Browsers._watch`), under the bar, over the page --
+  // in every view of the Browser, as its Chrome is kept running while one is set: each with an x that cancels it (the
+  // agent told). One on a tab not shown says which.
+  function bwWaits(b) {
+    const st = b.state || {};
+    const waits = st.watches || [];
+    const sig = signature(waits.map((w) => [w.id, w.says, w.tab, w.tab === (st.active || 0) + 1]));
+    if (b.waits.dataset.sig === sig) return;
+    b.waits.dataset.sig = sig;
+    b.waits.hidden = !waits.length;
+    b.waits.replaceChildren(...waits.map((w) => el("div", { class: "wt", title: `The agent set ${w.id}: it goes on by itself once the page shows it is done` },
+      el("span", { class: "lbl", text: "Waiting for you:" }), el("span", { class: "nm", text: w.says }),
+      w.tab === (st.active || 0) + 1 ? null : el("span", { class: "tb", text: `tab ${w.tab}` }),
+      el("button", { type: "button", "aria-label": `Stop waiting: ${w.says}`, title: "Stop waiting (the agent is told)", text: "×",
+        onclick: () => post("unwatch", { id: w.id }).catch(bwSay(b)) }))));
   }
   // The chips of what the user picked, under the page: each told the agent at once, put away after the user's next
   // message to it, or taken off here.

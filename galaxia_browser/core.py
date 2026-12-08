@@ -66,6 +66,12 @@ What each piece is:
     told                  attached agent (a context_stream in its channel, `Browsers.tell`) TELL_AFTER seconds after the
                           user last did something, or at once on a pick; picks put away once their next message to the
                           agent is seen (`sent`), their refs still working
+    what the agent waits  `Browsers._watch`: a watch an agent set for what only the user can do in a page -- checks of
+    for the user to do    what the page shows once they have, in a tab -- kept in the app's database (`watches`), shown
+                          in the view under the bar (its x cancels it: `unwatch`), its Chrome kept running meanwhile;
+                          looked at every WATCH_EVERY seconds (`_watching`), holding nothing: once each check holds, that
+                          agent told -- a note of kind WATCH_MET, which wakes it (Galaxia 1.12: [[messages]]' `wakes`)
+                          -- or, its time up, its tab closed, the user's Esc or x, that it ended unmet (WATCH_ENDED)
 
 Standard library only."""
 import base64
@@ -117,6 +123,13 @@ WAIT_MOST = 280.0           # ... and at most: Galaxia waits 300 s for an app's 
 QUIET = 0.5                 # seconds with no request of the page's running before it is idle
 LONG_REQUEST = 10.0         # seconds a request runs before it is taken for a long-lived one (a long poll): not waited on
 NETWORK_BUFFER = 1 << 16    # bytes Chrome keeps of the responses it tells of (never read here: kept small)
+WATCH_EVERY = 0.5           # seconds between looks at what each watch waits for (`Browsers._watching`)
+WATCH_DEFAULT = 30.0        # minutes a watch lasts, unless it says
+WATCH_MOST = 240.0          # ... and at most: its Browser's Chrome kept running meanwhile
+WATCH_KEEP = 20             # the most watches a Browser keeps at once
+WATCH_AGENT_EVERY = 15.0    # seconds between looks at whether a watch's agent is still open (closed: it ends)
+WATCH_MET = "watch_met"     # the kinds of the [[messages]] (app.toml) a watch's notes say they are: met (it wakes
+WATCH_ENDED = "watch_ended"  # its agent: `wakes`, Galaxia 1.12) or ended unmet (never wakes)
 ACTING_KEEP = 1.2           # seconds after the agent's action a change of the page is still taken as its doing
 SHOWN_KEEP = 10             # the agent's latest actions the view lists, as the user is told them (`Browser.shown`)
 PACE = 0.6                  # seconds each of the agent's actions is shown coming before it is done, while the user watches
@@ -183,6 +196,20 @@ USER_DIRS = {               # where the user's Chrome keeps its profiles (and De
 }
 
 SCHEMA = """
+-- A watch an agent set (`Browsers._watch`): what it waits for the user to bring about in a tab of the Browser `key`,
+-- kept so the app's restart keeps it -- `channel` the agent told once it holds, `checks` its `until` (JSON), `says` what
+-- the user is to do, `tab` the tab's index as it was set (from 0), `until` when it ends unmet (epoch seconds).
+CREATE TABLE IF NOT EXISTS watches (
+    key         TEXT NOT NULL,
+    id          TEXT NOT NULL,
+    channel     TEXT NOT NULL,
+    checks      TEXT NOT NULL,
+    says        TEXT NOT NULL,
+    tab         INTEGER NOT NULL DEFAULT 0,
+    set_at      REAL NOT NULL,
+    until       REAL NOT NULL,
+    PRIMARY KEY (key, id)
+);
 CREATE TABLE IF NOT EXISTS browser (
     key         TEXT PRIMARY KEY,
     gatherer    TEXT NOT NULL,
@@ -1075,7 +1102,7 @@ class Chrome:
             with self.lock:
                 conn = self.conn
                 quiet = conn is not None and conn.mode == "own" and time.time() - self.used > IDLE_STOP \
-                    and not self.browsers.watched()
+                    and not self.browsers.watched() and not self.browsers.waits()   # (a watch's page kept as it is)
                 if quiet:
                     self.conn = None
             if quiet:
@@ -1865,6 +1892,7 @@ class Browser:
 
     def state(self) -> dict:
         downloads = self._downloads_shown()
+        watches = self.browsers.watches_of(self.key)     # (what the agent waits on the user for: `Browsers._watch`)
         with self.lock:
             acting = {"label": self.doing, "box": self.acting.get("box"), "tool": self.doing_tool, "cue": self.doing_cue} \
                 if self.acting and not self.acting_until and self.doing else None   # while it acts (`shown`: after)
@@ -1884,7 +1912,7 @@ class Browser:
                     "cursor": tab.cursor if tab else "", "tip": tab.tip if tab else None,
                     "popup": {k: v for k, v in tab.popup.items() if k != "ctx"} if tab and tab.popup else None,
                     "chooser": {k: v for k, v in tab.chooser.items() if k != "node"} if tab and tab.chooser else None,
-                    "downloads": downloads}
+                    "downloads": downloads, "watches": watches}
 
     def _publish(self) -> None:
         """Its state given each page showing it, and drawn in the ag app's page (`_draw_cues`) whether one does or not:
@@ -2895,6 +2923,7 @@ class Browser:
         and every one after is refused until their next message to it (`sent`). One under way finishes."""
         self.halt.set()
         self.note("pressed Esc to stop you")
+        self.browsers.unwatch_all(self.key, "the user stopped you (Esc)")
         self._publish()
 
     # -- the ag app's native page (frontend/desktop/DESIGN.md, "What the platform draws over the page", "Your input"): the
@@ -4086,8 +4115,8 @@ def instructions() -> str:
         "moment after they do it: the page they went to, what they clicked and typed into (never what they typed), "
         "and the elements or areas they picked to point at what they mean (p1, p2, ...: refs the tools take, as "
         "e-refs, each with a picture of it you can read).\n"
-        "- For a login, a two-factor code, a captcha or a payment, ask the user to do it in the browser. Never ask them "
-        "for a password.\n"
+        "- For a login, a two-factor code, a captcha or a payment, ask the user to do it in the browser, with a `watch` "
+        "for the page they reach once it is done (below). Never ask them for a password.\n"
         "- Passkeys, Touch ID and security keys can't be used in this browser: a page asking for one just waits. Choose "
         "its other way (\"Other options\", \"Try another way\": a push to the user's phone, a code), or tell the user "
         "to.\n"
@@ -4147,8 +4176,11 @@ def instructions() -> str:
         f"- A wait lasts {WAIT_DEFAULT:g} s unless you give `seconds`, {WAIT_MOST:g} at most. In a galaxia_exec "
         "program it counts against the program's time (120 s unless you give `timeout`): make a long wait a call of "
         "its own.\n"
-        "- What only the user can do -- tick a box, sign in, pay -- don't wait for in the page: tell them what to do, "
-        "and end your turn; their next message tells you it is done.\n\n"
+        "- What only the user can do -- tick a box that agrees to something in their name, sign in, pay -- `watch` for "
+        "instead: its `until`, what the page shows once they have (the box checked and Create clicked: the next "
+        "page's heading, its address); its `says`, what they are to do, which they see in the Browser's bar. Then tell "
+        "them what to do and end your turn. You are woken by a message from the Browser the moment the page shows "
+        "it -- they need not tell you -- or told it ended unmet. Never poll or wait in a program for the user.\n\n"
         "## Calling from a program\n\n"
         "In a galaxia_exec program, `b = galaxia.app(\"browser\")` gives each tool as a function: its required "
         "arguments by position, in this order, the rest by name (and `instance=`, where you may use several "
@@ -4372,6 +4404,19 @@ TOOLS = [
           f"every {WAIT_EVERY:g} s, returns as soon as they hold, and fails after `seconds` ({WAIT_DEFAULT:g} by default, "
           f"{WAIT_MOST:g} at most), saying what is not so yet. The user may use the page meanwhile; what they did is "
           "told. `seconds` alone: a fixed pause, only when nothing on the page will show it is time.", dict(WAITS)),
+    _tool("watch", "Be woken once the user has done what only they can do in the page -- ticked a box, signed in, paid: "
+          "`until`, checks of what the page shows once they have (as wait's), in the tab shown or `tab`; `says`, what "
+          "they are to do, in a few words they see in the Browser's bar ('you tick I agree and click Create'). Then tell "
+          "them what to do and END YOUR TURN: once every check holds, a message from the Browser starts your next turn "
+          f"-- don't wait or poll for it. It lasts `minutes` ({WATCH_DEFAULT:g} by default, {WATCH_MOST:g} at most), and "
+          "ends unmet, telling you, if its tab closes or the user cancels it or stops you (Esc). `cancel`: a watch's "
+          "id, to drop it. No arguments: the watches set.",
+          {"until": UNTIL,
+           "says": {"type": "string", "description": "what the user is to do, as they read it in the Browser's bar"},
+           "minutes": {"type": "number"},
+           "tab": {"type": "integer", "minimum": 1, "description": "the tab it watches (as `tabs` lists them): the "
+                                                                   "one shown, by default"},
+           "cancel": {"type": "string", "description": "a watch's id (w1): dropped"}}),
     _tool("dialog", "Answer the page's alert, confirm or prompt: accept (with `text` for a prompt) or dismiss it.",
           {"accept": {"type": "boolean"}, "text": {"type": "string"}}, ["accept"]),
     _acting("upload", "Give a file input files from this machine.",
@@ -4391,8 +4436,11 @@ TOOLS = [
 class Browsers:
     """Every Browser the platform serves (module doc)."""
 
-    def __init__(self, tell: Optional[Callable[[str, str], None]] = None):
+    def __init__(self, tell: Optional[Callable[[str, str], None]] = None,
+                 open_agent: Optional[Callable[[str, str], Optional[bool]]] = None):
         self.tell_fn = tell                              # (key, text): what its agent is told (backend.py's)
+        self.open_agent = open_agent                     # (key, channel): whether that agent is open -- False closed by
+                                                         # the user, None not known (backend.py's): a watch's ends
         self.lock = threading.Lock()
         self.open: Dict[str, Browser] = {}
         self.owner: Dict[str, str] = {}                  # a tab's target id, and its session id -> its Browser's key
@@ -4402,8 +4450,13 @@ class Browsers:
         self.logins_lock = threading.Lock()
         self.logins: Optional[Tuple[float, list]] = None   # the user's Chrome's cookies, read to pick from (`login_sites`)
         self.scheme: Optional[str] = None                # "light" or "dark": the platform's theme (`set_scheme`)
+        self.watches: Dict[str, Dict[str, dict]] = {}    # key -> id -> a watch set (`_watch`), as its table keeps it
+        self.watcher: Optional[threading.Thread] = None  # what looks at them (`_watching`), while one is set
+        self.closed = False
+        self._load_watches()
 
     def close(self) -> None:
+        self.closed = True                               # (its watches kept in its table: looked at again on its start)
         self.chrome.close()
 
     # -- which Browser
@@ -4446,13 +4499,21 @@ class Browsers:
         r = self.row(key)
         return {"key": key, "root": r["root"], "gatherer": r["gatherer"]}
 
-    def tell(self, key: str, text: str) -> None:
-        """`text` told the agent of Browser `key` (`Browser._tell`): by the backend, into its channel."""
-        if self.tell_fn is not None:
-            try:
+    def tell(self, key: str, text: str, channel: Optional[str] = None, kind: Optional[str] = None,
+             fields: Optional[dict] = None) -> bool:
+        """`text` told the agent of Browser `key` (`Browser._tell`): by the backend, into its channel -- or, with a
+        `kind` of its [[messages]] (a watch's: WATCH_MET, which wakes it), to the agent `channel`, saying what it is
+        (`fields`, its data). -> whether it was told."""
+        if self.tell_fn is None:
+            return False
+        try:
+            if kind is None:
                 self.tell_fn(key, text)
-            except Exception:  # noqa: BLE001 - not told: the Browser goes on
-                pass
+            else:
+                self.tell_fn(key, text, channel, kind, fields or {})
+            return True
+        except Exception:  # noqa: BLE001 - not told: the Browser goes on
+            return False
 
     def watched(self) -> bool:
         with self.lock:
@@ -4610,11 +4671,16 @@ class Browsers:
                 if b is not None:
                     b.download_moved(guid, "canceled", failed=True)
         self.owner.clear()
+        with self.lock:                                  # its tabs opened again in the next: each watch's by its place
+            for w in (w for by in self.watches.values() for w in by.values()):
+                w["target"] = None
         for b in list(self.open.values()):
             b.chrome_gone()
 
     def sleep(self, key: str) -> None:
-        """Browser `key` put to sleep (Browser.sleep); one not open now: asleep already."""
+        """Browser `key` put to sleep (Browser.sleep); one not open now: asleep already. Its watches end: the pages
+        they watch are closed."""
+        self.unwatch_all(key, "its task was closed, its tabs with it")
         with self.lock:
             b = self.open.get(key)
         if b is not None:
@@ -4634,9 +4700,207 @@ class Browsers:
                     pass                                 # (its error, set and shown by `live`)
             self.chrome.later(again)
 
+    # -- watches: what only the user can do, the agent woken once they have (`watch`)
+
+    def _load_watches(self) -> None:
+        """The watches its table keeps (set before the app's process started): looked at again."""
+        rows = in_db(lambda conn: [dict(r) for r in conn.execute("SELECT * FROM watches ORDER BY set_at")])
+        for r in rows:
+            try:
+                r["checks"] = json.loads(r["checks"])
+            except ValueError:
+                continue
+            r["target"] = None                           # (its tab's, in a Chrome of this process: bound by `tab`)
+            r["minutes"] = round((r["until"] - r["set_at"]) / 60)
+            self.watches.setdefault(r["key"], {})[r["id"]] = r
+        if self.watches:
+            self._start_watching()
+
+    def _start_watching(self) -> None:
+        with self.lock:
+            if self.watcher is not None:
+                return
+            self.watcher = threading.Thread(target=self._watching, name="ag-browser-watches", daemon=True)
+        self.watcher.start()
+
+    def waits(self) -> bool:
+        """Whether a watch is set: its Browser's Chrome is kept running (`Chrome._idle`)."""
+        with self.lock:
+            return any(self.watches.values())
+
+    def watches_of(self, key: str) -> List[dict]:
+        """Browser `key`'s watches as its view lists them: {id, says, tab (from 1)}."""
+        with self.lock:
+            return [{"id": w["id"], "says": w["says"], "tab": w["tab"] + 1} for w in self.watches.get(key, {}).values()]
+
+    def _watch(self, key: str, args: dict, channel: Optional[str]) -> dict:
+        """The watch tool: one set (its checks looked at once first: already true, none set), dropped (`cancel`), or
+        those set listed."""
+        b = self.get(key)
+        mine = lambda: self.watches.get(key, {})          # noqa: E731
+        if args.get("cancel"):
+            wid = str(args["cancel"]).strip()
+            if not self.unwatch(key, wid, None):
+                return _result(f"Not done: no watch {wid}" + (f" (set: {', '.join(mine())})" if mine() else ""), error=True)
+            return _result(f"Watch {wid} dropped.")
+        if args.get("until") is None:
+            ws = list(mine().values())
+            if not ws:
+                return _result("No watch is set.")
+            now = time.time()
+            return _result("\n".join(f"{w['id']} (tab {w['tab'] + 1}): {w['says']} -- {max(0, int((w['until'] - now) / 60))}"
+                                     f" min left" for w in ws))
+        if not channel:
+            return _result("Not done: a watch tells the agent that set it once it holds: only an agent sets one.",
+                           error=True)
+        checks = _checks("watch", args["until"], "until")
+        says = " ".join(str(args.get("says") or "").split())[:200]
+        if not says:
+            return _result("Not done: `says` -- what the user is to do, in a few words they see in the Browser's bar "
+                           "('you tick I agree and click Create').", error=True)
+        minutes = args.get("minutes")
+        try:
+            minutes = max(1.0, min(float(minutes if minutes is not None else WATCH_DEFAULT), WATCH_MOST))
+        except (TypeError, ValueError):
+            return _result(f"Not done: `minutes` ({json.dumps(minutes)}) is not a number", error=True)
+        if len(mine()) >= WATCH_KEEP:
+            return _result(f"Not done: {WATCH_KEEP} watches are set already: drop one (`cancel`) first.", error=True)
+        b.live(loaded=True)
+        tab = b.tab(int(args["tab"]) - 1) if args.get("tab") is not None else b.tab()
+        unmet = self._unmet(self.chrome.cdp(), b, tab, {"until": checks, "text": "", "loaded": False, "idle": False})
+        if not unmet:
+            return _result("Met already: every check is true now -- no watch set. Go on.")
+        with b.lock:
+            index = b.tabs.index(tab) if tab in b.tabs else 0
+        with self.lock:
+            taken = {w for w in self.watches.get(key, {})}
+            wid = next(f"w{n}" for n in range(1, WATCH_KEEP + 2) if f"w{n}" not in taken)
+            w = {"key": key, "id": wid, "channel": channel, "checks": checks, "says": says, "tab": index,
+                 "set_at": time.time(), "until": time.time() + minutes * 60, "target": tab.target, "minutes": minutes}
+            self.watches.setdefault(key, {})[wid] = w
+        in_db(lambda conn: conn.execute(
+            "INSERT OR REPLACE INTO watches (key, id, channel, checks, says, tab, set_at, until) VALUES (?, ?, ?, ?, ?, "
+            "?, ?, ?)", (key, wid, channel, json.dumps(checks), says, index, w["set_at"], w["until"])))
+        self._start_watching()
+        b._publish()
+        return _result(f"Watch {wid} set, on tab {index + 1}: once every check holds, a message from the Browser starts "
+                       f"your next turn. Now tell the user what to do ({says}), and end your turn -- don't wait or poll. "
+                       f"It lasts {minutes:g} min; it ends unmet, telling you, if its tab closes or the user cancels it or "
+                       "stops you (Esc).")
+
+    def _watching(self) -> None:
+        """Each watch looked at every WATCH_EVERY seconds (`_look_at`) while one is set; the thread gone once none is."""
+        while not self.closed:
+            time.sleep(WATCH_EVERY)
+            with self.lock:
+                ws = [w for by in self.watches.values() for w in by.values()]
+                if not ws:
+                    self.watcher = None
+                    return
+            for w in ws:
+                try:
+                    self._look_at(w)
+                except Exception:  # noqa: BLE001 - looked at again next time
+                    pass
+
+    def _look_at(self, w: dict) -> None:
+        """A watch: ended once its time is up, or its tab was closed; met once each of its checks is true in its tab
+        -- looked at only in a Browser in use, its Chrome running and its tabs open (one asleep, or before its first
+        use after the app's start, waits, as the user can't act in it), holding nothing."""
+        key, now = w["key"], time.time()
+        if now >= w["until"]:
+            return self._end(w, f"it lasted its {w['minutes']:g} min and the page never showed it")
+        if now - w.get("agent_at", 0) >= WATCH_AGENT_EVERY:
+            w["agent_at"] = now
+            if self._closed_agent(w):
+                return self._end(w, "its agent was closed")
+        with self.lock:
+            b = self.open.get(key)
+        if b is None or not self.chrome.running():
+            return
+        with b.lock:
+            tabs = list(b.tabs)
+        if not tabs:
+            return
+        tab = next((t for t in tabs if t.target == w["target"]), None)
+        if tab is None:
+            if w["target"]:                              # (seen in this Chrome, gone from it: the user closed it)
+                return self._end(w, "its tab was closed")
+            if w["tab"] >= len(tabs):
+                return
+            tab = tabs[w["tab"]]                         # (after the app's start: its tab as it was, by its place)
+            w["target"] = tab.target
+        if tab.dialog:
+            return
+        unmet = self._unmet(self.chrome.cdp(), b, tab, {"until": w["checks"], "text": "", "loaded": False, "idle": False})
+        if unmet:
+            return
+        if self._closed_agent(w):                        # (closed since it was last looked at: never woken by this)
+            return self._end(w, "its agent was closed")
+        if self._drop(w) is None:                        # (dropped meanwhile: cancelled, ended)
+            return
+        b._retitle(tab)
+        with b.lock:
+            did = [x for t, x in b.lately if w["set_at"] < t][-SINCE_TOLD:]
+        text = (f"(From the Browser: watch met) Your watch {w['id']} is met: {w['says']}. The page is "
+                f"{json.dumps(tab.title or '')} — {tab.url}." + (" Since you set it, the user: " + "; ".join(did) + "."
+                                                                if did else ""))
+        self.tell(key, text, w["channel"], WATCH_MET, {"id": w["id"], "says": w["says"], "page": tab.title or "",
+                                                      "url": tab.url})
+
+    def _closed_agent(self, w: dict) -> bool:
+        """Whether the agent that set watch `w` was closed by the user: it is told nothing that would wake it (Galaxia
+        never opens a closed agent for a note -- its watch ends, WATCH_ENDED, a note it reads only if opened again)."""
+        if self.open_agent is None:
+            return False
+        try:
+            return self.open_agent(w["key"], w["channel"]) is False
+        except Exception:  # noqa: BLE001 - not known: looked at again
+            return False
+
+    def _end(self, w: dict, why: str) -> None:
+        """A watch ended unmet, its agent told why -- a note its next model call carries, never waking it."""
+        if self._drop(w) is not None:
+            self.tell(w["key"], f"(From the Browser: watch ended) Your watch {w['id']} ({w['says']}) ended unmet: {why}.",
+                      w["channel"], WATCH_ENDED, {"id": w["id"], "says": w["says"], "why": why})
+
+    def _drop(self, w: dict) -> Optional[dict]:
+        """A watch taken away, from its table too, its Browser's view told -> it; None: it was not set (any more)."""
+        with self.lock:
+            got = self.watches.get(w["key"], {}).pop(w["id"], None)
+            if got is not w and got is not None:         # (another of the same id, set since: kept)
+                self.watches[w["key"]][w["id"]] = got
+                got = None
+            b = self.open.get(w["key"])
+        if got is None:
+            return None
+        in_db(lambda conn: conn.execute("DELETE FROM watches WHERE key = ? AND id = ?", (w["key"], w["id"])))
+        if b is not None:
+            b._publish()
+        return got
+
+    def unwatch(self, key: str, wid: str, why: Optional[str]) -> bool:
+        """Watch `wid` of Browser `key` dropped -- its agent told `why` (none: it dropped it itself) -> whether it was
+        set."""
+        with self.lock:
+            w = self.watches.get(key, {}).get(wid)
+        if w is None:
+            return False
+        if why is None:
+            return self._drop(w) is not None
+        self._end(w, why)
+        return True
+
+    def unwatch_all(self, key: str, why: str) -> None:
+        """Every watch of Browser `key` ended, its agent told `why` (the user's Esc; its task closed)."""
+        with self.lock:
+            ws = list(self.watches.get(key, {}).values())
+        for w in ws:
+            self._end(w, why)
+
     # -- the agent's tools
 
-    def call(self, key: str, name: str, args: dict) -> dict:
+    def call(self, key: str, name: str, args: dict, channel: Optional[str] = None) -> dict:
         """A tool's result (`_result`, or with a picture): what went wrong said as an error the agent reads.
         A tool that acts (ACTS) is run only with its checks (`expect`) all true, run twice: first as they are -- one
         false refused then, the user's input never held up for it -- then again right before the action, holding the
@@ -4645,6 +4909,11 @@ class Browsers:
         The user is shown what it does, and once done or not, what it did, or didn't and why (`_done`, `_refused`)."""
         if name == "steps":
             return self._steps(key, args)
+        if name == "watch":
+            try:
+                return self._watch(key, args, channel)
+            except BrowserError as exc:
+                return _result(str(exc), error=True)
         b = self.get(key)
         begun = time.time()
         acts = name in ACTS and not (name == "tabs" and (args.get("action") or "list") == "list")

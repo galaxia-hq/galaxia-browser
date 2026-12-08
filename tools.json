@@ -729,6 +729,58 @@
   "handled_by": "backend"
  },
  {
+  "name": "watch",
+  "description": "Be woken once the user has done what only they can do in the page -- ticked a box, signed in, paid: `until`, checks of what the page shows once they have (as wait's), in the tab shown or `tab`; `says`, what they are to do, in a few words they see in the Browser's bar ('you tick I agree and click Create'). Then tell them what to do and END YOUR TURN: once every check holds, a message from the Browser starts your next turn -- don't wait or poll for it. It lasts `minutes` (30 by default, 240 at most), and ends unmet, telling you, if its tab closes or the user cancels it or stops you (Esc). `cancel`: a watch's id, to drop it. No arguments: the watches set.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "until": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 20,
+     "description": "Checks of what you wait for, in expect's form ({js, ref?, tab?}): JavaScript about the page, looked at again every quarter second until every one is true -- e.g. [{\"js\": \"location.pathname.endsWith('/metrics')\"}], [{\"js\": \"!document.querySelector('[role=progressbar]')\"}], [{\"js\": \"document.body.innerText.includes('API enabled')\"}]. Prefer document and location to a `ref`: what you wait for often replaces the element.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "js": {
+        "type": "string"
+       },
+       "ref": {
+        "type": "string",
+        "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+       },
+       "tab": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "the tab whose page it runs in"
+       }
+      },
+      "required": [
+       "js"
+      ]
+     }
+    },
+    "says": {
+     "type": "string",
+     "description": "what the user is to do, as they read it in the Browser's bar"
+    },
+    "minutes": {
+     "type": "number"
+    },
+    "tab": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "the tab it watches (as `tabs` lists them): the one shown, by default"
+    },
+    "cancel": {
+     "type": "string",
+     "description": "a watch's id (w1): dropped"
+    }
+   }
+  },
+  "handled_by": "backend"
+ },
+ {
   "name": "dialog",
   "description": "Answer the page's alert, confirm or prompt: accept (with `text` for a prompt) or dismiss it.",
   "input_schema": {

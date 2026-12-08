@@ -105,6 +105,8 @@ class Home(unittest.TestCase):
         browser.use(os.path.join(self.home, "apps", "browser", "data"), {})
         os.makedirs(browser.DATA)
         self.told_to = []                                 # what each Browser told its agent: (key, text)
+        self.noted = []                                   # ... a watch's notes to the agent that set it: (key, text,
+                                                          # channel, kind, fields)
         self.root = os.path.join(os.path.realpath(self.tmp.name), "site")
         os.makedirs(self.root)
         self.write("index.html", PAGE)
@@ -118,7 +120,8 @@ class Home(unittest.TestCase):
 
     def browsers(self) -> "browser.Browsers":
         """The app's Browsers, what they tell their agents kept (`told`)."""
-        return browser.Browsers(lambda key, text: self.told_to.append((key, text)))
+        return browser.Browsers(lambda key, text, *said: (self.noted.append((key, text, *said)) if said
+                                                          else self.told_to.append((key, text))))
 
     def told(self, b: "browser.Browser") -> str:
         """Everything Browser `b` told its agent, what it was about to tell told now."""
@@ -1739,6 +1742,121 @@ class WaitTest(ChromeBase):
         self.assertEqual(self.js("out.textContent"), "off", "refused before the click")
         self.assertTrue(self.text("wait", seconds=0.1).startswith("Waited 0.1 s (a fixed pause: wait for what the page"))
         self.assertIn("wait=", browser.instructions())
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class WatchTest(ChromeBase):
+    """A watch for what only the user can do, against a real Chrome: set, the agent that set it told once the page
+    shows it (WATCH_MET, which wakes it) -- or that it ended unmet -- kept across the app's restart, shown in the view."""
+
+    def setUp(self):
+        super().setUp()
+        self.text("navigate", url=self.serve("enable.html", ENABLE))
+        self.outline = self.text("snapshot")
+        self.agree = self.ref(self.outline, 'checkbox "I agree')
+        self.ticked = [{"js": "document.getElementById('agree').checked"}]
+
+    def watch(self, **args) -> dict:
+        return self.bs.call(self.key, "watch", args, "c1")
+
+    def said(self, got: dict) -> str:
+        return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+    def test_the_agent_that_set_it_is_told_once_the_user_did_it_and_it_is_gone(self):
+        got = self.watch(until=self.ticked, says="you tick I agree")
+        self.assertFalse(got.get("isError"), got)
+        self.assertTrue(self.said(got).startswith("Watch w1 set, on tab 1: once every check holds, a message from the "
+                                                  "Browser starts your next turn."), self.said(got))
+        self.assertEqual(self.b.state()["watches"], [{"id": "w1", "says": "you tick I agree", "tab": 1}])
+        self.assertTrue(self.bs.waits())
+        self.assertIn("w1 (tab 1): you tick I agree", self.said(self.bs.call(self.key, "watch", {}, "c1")))
+        time.sleep(1.2)
+        self.assertEqual(self.noted, [], "not met: nothing told")
+        self.click_as_user(self.agree)
+        self.assertTrue(self.until(lambda: self.noted, 5), "not told once the box was ticked")
+        key, text, channel, kind, fields = self.noted[0]
+        self.assertEqual((key, channel, kind), (self.key, "c1", browser.WATCH_MET))
+        self.assertTrue(text.startswith("(From the Browser: watch met) Your watch w1 is met: you tick I agree. The page "
+                                        "is \"Gmail API"), text)
+        self.assertRegex(text, r"Since you set it, the user: [^.]*checkbox \"I agree\"")
+        self.assertEqual((fields["id"], fields["says"]), ("w1", "you tick I agree"))
+        self.assertEqual(self.b.state()["watches"], [])
+        self.assertFalse(self.bs.waits())
+        time.sleep(1.2)
+        self.assertEqual(len(self.noted), 1, "told once")
+
+    def test_one_already_met_is_not_set_and_what_a_watch_takes(self):
+        self.click_as_user(self.agree)
+        self.assertTrue(self.until(lambda: self.js("document.getElementById('agree').checked")))
+        self.assertEqual(self.said(self.watch(until=self.ticked, says="you tick I agree")),
+                         "Met already: every check is true now -- no watch set. Go on.")
+        self.assertEqual(self.b.state()["watches"], [])
+        for args, says in (({"until": [{"js": "true"}], "says": "x"}, "the same whatever the page shows"),
+                           ({"until": self.ticked}, "`says`"), ({"until": self.ticked, "says": "x", "minutes": "a"},
+                                                               "`minutes`")):
+            got = self.watch(**args)
+            self.assertTrue(got.get("isError"), args)
+            self.assertIn(says, self.said(got))
+        got = self.bs.call(self.key, "watch", {"until": self.ticked, "says": "x"}, None)
+        self.assertIn("only an agent sets one", self.said(got))
+
+    def test_it_ends_unmet_telling_why_and_never_waking(self):
+        cases = (("the user stopped you (Esc)", lambda: self.b.stop()),
+                 ("the user canceled it", lambda: self.bs.unwatch(self.key, "w1", "the user canceled it")),
+                 ("it lasted its 1 min and the page never showed it",
+                  lambda: self.bs.watches[self.key]["w1"].update(until=time.time())))
+        for why, end in cases:
+            with self.subTest(why=why):
+                self.noted.clear()
+                self.b.sent()                            # (a stop lifted, as the user's next message lifts it)
+                self.assertFalse(self.watch(until=[{"js": "location.hash === '#never'"}], says="you sign in",
+                                            minutes=1).get("isError"))
+                end()
+                self.assertTrue(self.until(lambda: self.noted, 3), why)
+                key, text, channel, kind, fields = self.noted[0]
+                self.assertEqual((channel, kind), ("c1", browser.WATCH_ENDED))
+                self.assertEqual(text, f"(From the Browser: watch ended) Your watch w1 (you sign in) ended unmet: {why}.")
+                self.assertEqual(self.b.state()["watches"], [])
+        self.noted.clear()
+        self.watch(until=[{"js": "location.hash === '#never'"}], says="you sign in")
+        self.assertEqual(self.said(self.watch(cancel="w1")), "Watch w1 dropped.")
+        time.sleep(0.8)
+        self.assertEqual(self.noted, [], "dropped by the agent itself: nothing told it")
+
+    def test_an_agent_the_user_closed_is_never_woken_its_watch_ended(self):
+        """Its agent closed: met or not, the watch ends as WATCH_ENDED -- a note that never wakes it -- and WATCH_MET,
+        which would, is never told."""
+        closed: set = set()
+        self.bs.open_agent = lambda key, channel: channel not in closed
+        self.watch(until=self.ticked, says="you tick I agree")
+        closed.add("c1")
+        self.click_as_user(self.agree)                   # met: its agent closed meanwhile, looked at before telling it
+        self.assertTrue(self.until(lambda: self.noted, 5))
+        self.assertEqual([n[3] for n in self.noted], [browser.WATCH_ENDED])
+        self.assertTrue(self.noted[0][1].endswith("ended unmet: its agent was closed."), self.noted[0][1])
+        self.noted.clear()
+        with mock.patch.object(browser, "WATCH_AGENT_EVERY", 0.3):   # not met: ended as soon as it is seen closed
+            self.watch(until=[{"js": "location.hash === '#never'"}], says="you sign in")
+            self.assertTrue(self.until(lambda: self.noted, 5))
+        self.assertEqual([(n[3], n[1].rsplit(": ", 1)[1]) for n in self.noted],
+                         [(browser.WATCH_ENDED, "its agent was closed.")])
+        self.assertEqual(self.b.state()["watches"], [])
+
+    def test_its_tab_closed_ends_it(self):
+        self.text("tabs", action="new", url=self.serve("two.html", "<!doctype html><title>Two</title>"))
+        self.watch(until=[{"js": "location.hash === '#never'"}], says="you sign in")
+        self.assertEqual(self.b.state()["watches"][0]["tab"], 2)
+        self.b.close_tab(1)
+        self.assertTrue(self.until(lambda: self.noted, 3))
+        self.assertTrue(self.noted[0][1].endswith("ended unmet: its tab was closed."), self.noted[0][1])
+
+    def test_kept_across_the_app_s_restart_and_its_tab_found_again(self):
+        self.watch(until=self.ticked, says="you tick I agree")
+        again = self.browsers()                          # the app's process started again: the same folder, its table
+        self.addCleanup(again.close)
+        self.assertEqual(again.watches_of(self.key), [{"id": "w1", "says": "you tick I agree", "tab": 1}])
+        self.assertTrue(again.waits())
+        self.assertIsNone(again.watches[self.key]["w1"]["target"])   # (bound by its place once its tabs are open)
 
 
 @unittest.skipUnless(browser.available(), "no Chrome here")

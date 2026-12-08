@@ -11,7 +11,7 @@ version = "1"
 description = "a browser you and an agent use together"
 instances = "many"
 access = "task"
-galaxia = "1.2"
+galaxia = "1.12"
 instructions_file = "instructions.md"
 tools_file = "tools.json"
 mark = "mark.svg"
@@ -26,6 +26,28 @@ name = "Browser · {folder}"
 when = "<browser_state>"
 pattern = '^([\s\S]*?)\s*<browser_state>'
 otherwise = "A message with the browser's state"
+
+# (1.11) What it tells its agents as the user works in it -- a page opened, a link clicked: told as a note (never typed,
+# never waking an agent) that says what it is, so Chat can show it where it came. ONE LINE decides whether Chat draws
+# them: shape "notice" (one quiet line each, under Chat's Notices switch) or "inline" (never drawn in the conversation).
+[[messages]]
+kind = "did"
+shape = "notice"
+line = "{what}"
+
+# (1.12) A watch the agent set for what only the user can do in a page (a box to tick, a sign-in): met, the message that
+# starts its agent's next turn -- `wakes` -- so it goes on without the user telling it; ended unmet, a note it reads at
+# its next call. Waking its agent is messaging it: capability message_agents.
+[[messages]]
+kind = "watch_met"
+shape = "notice"
+line = "Done: {says}"
+wakes = true
+
+[[messages]]
+kind = "watch_ended"
+shape = "notice"
+line = "No longer waiting: {says} ({why})"
 
 [backend]
 command = ["python", "-m", "galaxia_browser.backend"]
@@ -61,6 +83,7 @@ default = true
 description = "Its own Chrome's screen sent to the panel as video (H.264) where the panel can play it; off, as pictures (JPEG)."
 
 [capabilities]
+message_agents = true
 native_view = true
 reads = ["user_message"]
 context = true

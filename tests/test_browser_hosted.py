@@ -118,6 +118,35 @@ class AppTest(Faked):
         self.assertEqual(rows[0]["properties"]["channel"], "c1")               # its agent's own, in its channel
         self.assertEqual((rows[0]["payload"]["stream"], rows[0]["payload"]["author"]), ("Browser", "the user"))
         self.assertIn('the user: clicked button "Pay"', rows[0]["payload"]["text"])
+        # (1.11) what it is, as its app.toml's [[messages]] declares: the Browser's own note, its first line its notice
+        said = rows[0]["payload"]["said"]
+        self.assertEqual((said["kind"], said["by_user"]), ("did", False))
+        self.assertEqual(said["fields"]["what"], rows[0]["payload"]["text"].strip().split("\n")[0])
+
+    def test_a_watch_s_note_is_told_the_agent_that_set_it_alone_saying_it_wakes_it(self):
+        """(1.12) The watch tool given its caller's channel; a watch met told that agent alone, as the kind of its
+        [[messages]] that `wakes` it -- one ended unmet, as one that doesn't."""
+        fake, bs = self.fake()
+        i = fake.open(folder=self.root)
+        fake.attach(i, "c1")
+        fake.attach(i, "c2")
+        with mock.patch.object(core.Browsers, "_watch", lambda self, key, args, channel: core._result(f"by {channel}")):
+            self.assertEqual(fake.text(i, "watch", {"until": [{"js": "x.checked"}], "says": "tick it"}, caller="c2"),
+                             "by c2")
+        fields = {"id": "w1", "says": "you tick I agree", "page": "Consent", "url": "https://example.com/"}
+        self.assertTrue(bs.tell(i.id, "(From the Browser: watch met) Your watch w1 is met.", "c2", core.WATCH_MET, fields))
+        bs.tell(i.id, "(From the Browser: watch ended) ...", "c2", core.WATCH_ENDED, {"id": "w2", "says": "x", "why": "y"})
+        rows = [r for r in fake.rows if r["type"] == "context_stream"]
+        self.assertEqual([r["properties"]["channel"] for r in rows], ["c2", "c2"])
+        self.assertEqual(rows[0]["payload"]["said"], {"kind": "watch_met", "fields": fields, "by_user": False})
+        self.assertEqual(rows[1]["payload"]["said"]["kind"], "watch_ended")
+        # whether its agent is open, as a watch asks before telling it (agents.state): one the user closed is not
+        fake.set_state("c2", status="closed")
+        fake.set_state("c1", status="idle")
+        self.assertEqual((bs.open_agent(i.id, "c1"), bs.open_agent(i.id, "c2")), (True, False))
+        kinds = {m.kind: m for m in load(APP).messages}
+        self.assertTrue(kinds["watch_met"].wakes and not kinds["watch_ended"].wakes and not kinds["did"].wakes)
+        self.assertTrue(load(APP).capabilities.message_agents)
 
     def test_its_agents_next_message_puts_the_picks_away_and_lifts_a_stop(self):
         fake, bs = self.fake()
@@ -156,7 +185,7 @@ class AppTest(Faked):
         b = bs.get(i.id)
         b.halt.set()                                           # the user's Esc
         halted = []
-        with mock.patch.object(bs, "call", lambda key, name, args: halted.append(bs.get(key).halt.is_set()) or {}):
+        with mock.patch.object(bs, "call", lambda key, name, args, channel=None: halted.append(bs.get(key).halt.is_set()) or {}):
             fake.tool(i, "snapshot", {}, caller="c1")
             self.assertEqual(halted, [True])                   # no message since
             fake.end_subscriptions()                           # its follower's stream ended: subscribed again later

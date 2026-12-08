@@ -19,7 +19,7 @@ After you change something through another tool, open or reload its page in the 
 - A ref that stopped working means the page changed (by you, the user, or the page itself): take a new snapshot.
 - To search a site whose search address you know (https://www.google.com/search?q=..., a site's own ?q= page), `navigate` to that address instead of typing into its search box: one call, and some sites -- Google among them -- answer a search typed into the page seconds slower than the same search opened by address.
 - What the user does in the browser is told you as a message from the Browser (the stream "Browser"), a moment after they do it: the page they went to, what they clicked and typed into (never what they typed), and the elements or areas they picked to point at what they mean (p1, p2, ...: refs the tools take, as e-refs, each with a picture of it you can read).
-- For a login, a two-factor code, a captcha or a payment, ask the user to do it in the browser. Never ask them for a password.
+- For a login, a two-factor code, a captcha or a payment, ask the user to do it in the browser, with a `watch` for the page they reach once it is done (below). Never ask them for a password.
 - Passkeys, Touch ID and security keys can't be used in this browser: a page asking for one just waits. Choose its other way ("Other options", "Try another way": a push to the user's phone, a code), or tell the user to.
 - A download's end is told you as a message from the Browser, yours or the user's: where it was saved once it finished, or that it was canceled or failed. The user sees every download in the browser's bar.
 
@@ -45,7 +45,7 @@ Never pause with sleep() or loop over snapshots to see whether something has hap
 - To wait without acting -- the page is still working, a list still filling -- call `wait` with the same arguments. In `steps`, a step can be a `wait`, or carry one.
 - Write `until` from what the page shows once it is DONE: a heading or message ("API enabled"), the address, a button enabled, a row added -- not that what it showed before is gone: many pages show a step in between ("Enabling...") first. Check `document` and `location` rather than a `ref`: what you wait for often replaces the element.
 - A wait lasts 30 s unless you give `seconds`, 280 at most. In a galaxia_exec program it counts against the program's time (120 s unless you give `timeout`): make a long wait a call of its own.
-- What only the user can do -- tick a box, sign in, pay -- don't wait for in the page: tell them what to do, and end your turn; their next message tells you it is done.
+- What only the user can do -- tick a box that agrees to something in their name, sign in, pay -- `watch` for instead: its `until`, what the page shows once they have (the box checked and Create clicked: the next page's heading, its address); its `says`, what they are to do, which they see in the Browser's bar. Then tell them what to do and end your turn. You are woken by a message from the Browser the moment the page shows it -- they need not tell you -- or told it ended unmet. Never poll or wait in a program for the user.
 
 ## Calling from a program
 
@@ -66,6 +66,7 @@ In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a fun
 - console(clear=)
 - evaluate(expression, says, expect, ref=, wait=)
 - wait(until=, text=, loaded=, idle=, seconds=, says=)
+- watch(until=, says=, minutes=, tab=, cancel=)
 - dialog(accept, text=)
 - upload(ref, paths, expect, wait=)
 - steps(steps, snapshot=)

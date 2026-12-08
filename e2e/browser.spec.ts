@@ -574,3 +574,35 @@ test("in the desktop app the downloads list covers the native page -- its still 
   await expect(list).toBeHidden();
   await expect.poll(async () => (await last())?.covered).toBe(false);
 });
+
+test("what the agent waits for the user to do is said under the bar, which tab, and the x stops it", async ({ page }) => {
+  await browserActors(page);
+  const waits = [
+    { id: "w1", says: "you tick I agree and click Create", tab: 1 },
+    { id: "w2", says: "you sign in", tab: 2 },
+  ];
+  await answer(page, "stream", (route) =>
+    route.fulfill(screen(events([{ actions: [], watches: waits }], "", 60000))),
+  );
+  const asked: string[] = [];
+  await answer(page, "unwatch", async (route) => {
+    asked.push(route.request().postDataJSON().id);
+    await route.fulfill({ json: { done: true } });
+  });
+  await openOwn(page);
+  const rows = panel(page).locator(".bw-waits .wt");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveText(/Waiting for you:\s*you tick I agree and click Create/);
+  await expect(rows.nth(0).locator(".tb")).toHaveCount(0); // its tab is the one shown
+  await expect(rows.nth(1).locator(".tb")).toHaveText("tab 2");
+  await rows.nth(1).getByRole("button", { name: "Stop waiting: you sign in" }).click();
+  await expect.poll(() => asked).toEqual(["w2"]);
+});
+
+test("with no watch set, nothing is said under the bar", async ({ page }) => {
+  await browserActors(page);
+  await answer(page, "stream", (route) => route.fulfill(screen(events([{ actions: [] }], ""))));
+  await openOwn(page);
+  await expect(panel(page).locator(".bw-feed .line .tx")).toHaveText("No agent actions yet");
+  await expect(panel(page).locator(".bw-waits")).toBeHidden();
+});

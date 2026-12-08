@@ -289,6 +289,16 @@ body { background: var(--surface); color: var(--ink); font: 13px/1.4 system-ui, 
    what went wrong, the "⋯" menu, and the logins sheet over the panel */
 .bw-picks { flex: none; padding: 4px 8px; border-top: 1px solid var(--ring); align-items: center; }
 .bw-picks .lbl { color: var(--muted); font-size: 11.5px; margin-right: 4px; }
+/* what the agent waits for the user to do (its watches): under the bar, each with its x */
+.bw-waits { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--ring);
+  background: color-mix(in srgb, #D97706 9%, var(--surface)); font-size: 12.5px; }
+.bw-waits .wt { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bw-waits .lbl { flex: none; font-weight: 600; color: #B45309; }
+.bw-waits .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bw-waits .tb { flex: none; color: var(--muted); font-size: 11.5px; }
+.bw-waits button { flex: none; margin-left: auto; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 6px;
+  border-radius: 999px; }
+.bw-waits button:hover { color: var(--ink); background: var(--wash); }
 .bw-say { position: absolute; left: 50%; bottom: 36px; transform: translateX(-50%); z-index: 8; max-width: calc(100% - 24px);
   box-sizing: border-box; padding: 6px 12px; border-radius: 8px; background: var(--surface); color: var(--critical);
   border: 1px solid var(--grid); box-shadow: 0 4px 16px rgba(0, 0, 0, .18); font-size: 12.5px; overflow-wrap: anywhere; }

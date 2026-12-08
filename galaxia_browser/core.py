@@ -58,7 +58,10 @@ What each piece is:
                           could have changed meanwhile -- JavaScript run in the page twice (`Browsers.call`): as it is,
                           a false one refused then, holding nothing; again right before the action, the user's input
                           held off from them until it has acted -- and is refused, told what is there now and what the
-                          user did, if one is false or its element is no longer what its snapshot showed (`_unchanged`)
+                          user did, if one is false or its element is no longer what its snapshot showed (`_unchanged`);
+                          and may carry `wait`, what shows it took effect, waited for after it as the wait tool waits
+                          (`_wait`: checks, text, the page loaded or idle -- its requests followed, `Tab.network` --
+                          looked at every WAIT_EVERY seconds, holding nothing, until they hold or its seconds pass)
     what the agent is     `Browser.tell_soon`: what the user did, the page they went to, what they picked -- told the
     told                  attached agent (a context_stream in its channel, `Browsers.tell`) TELL_AFTER seconds after the
                           user last did something, or at once on a pick; picks put away once their next message to the
@@ -108,6 +111,12 @@ TYPED_WAIT = 30.0           # seconds within which a page opened in a tab is the
 LOAD_WAIT = 15.0            # the most an action waits for the page it started loading
 SCHEMES = ("light", "dark")   # the platform's theme as shown, its Browsers' pages' prefers-color-scheme
 SETTLE = 0.25               # seconds after an action before what it did is looked at
+WAIT_EVERY = 0.25           # seconds between looks at what a wait waits for (`Browsers._wait`)
+WAIT_DEFAULT = 30.0         # the most seconds a wait waits, unless it says
+WAIT_MOST = 280.0           # ... and at most: Galaxia waits 300 s for an app's tool call (its backends' CALL_WAIT)
+QUIET = 0.5                 # seconds with no request of the page's running before it is idle
+LONG_REQUEST = 10.0         # seconds a request runs before it is taken for a long-lived one (a long poll): not waited on
+NETWORK_BUFFER = 1 << 16    # bytes Chrome keeps of the responses it tells of (never read here: kept small)
 ACTING_KEEP = 1.2           # seconds after the agent's action a change of the page is still taken as its doing
 SHOWN_KEEP = 10             # the agent's latest actions the view lists, as the user is told them (`Browser.shown`)
 PACE = 0.6                  # seconds each of the agent's actions is shown coming before it is done, while the user watches
@@ -1097,6 +1106,8 @@ class Tab:
         self.loading = False
         self.starts = 0             # main-frame loads started, ever: an action looks whether one started after it
         self.loads = 0              # main-frame loads finished
+        self.requests: Dict[str, Tuple[float, str]] = {}   # its page's requests running: id -> (since, url) (`idle`)
+        self.net_at = 0.0           # when one last began or ended
         self.console: "collections.deque" = collections.deque(maxlen=CONSOLE_KEEP)
         self.dialog: Optional[dict] = None
         self.cast: Optional[Tuple[int, int]] = None   # the screencast's size, while it runs
@@ -1118,6 +1129,33 @@ class Tab:
         self.agent = False
         self.audible = self.muted = False
         self.zoom = 1.0
+
+
+    def network(self, method: str, params: dict) -> None:
+        """A request of its page's begun or ended (the Network domain's events): kept while it runs -- but a WebSocket's
+        or an EventSource's, which never end -- for `idle`."""
+        rid = str(params.get("requestId") or "")
+        if method == "Network.requestWillBeSent":
+            if params.get("type") in ("WebSocket", "EventSource"):
+                return
+            now = time.time()
+            if len(self.requests) > 200:                 # one whose end never came (its page gone first): let go of
+                self.requests = {k: v for k, v in self.requests.items() if now - v[0] < 6 * LONG_REQUEST}
+            self.requests[rid] = (now, str((params.get("request") or {}).get("url") or ""))
+        elif method in ("Network.loadingFinished", "Network.loadingFailed"):
+            if self.requests.pop(rid, None) is None:
+                return
+        else:
+            return
+        self.net_at = time.time()
+
+    def running(self, now: float) -> List[str]:
+        """The addresses of its page's requests running now, but those running LONG_REQUEST seconds or more."""
+        return [url for since, url in list(self.requests.values()) if now - since < LONG_REQUEST]
+
+    def idle(self, now: float) -> bool:
+        """Its page loaded, and none of its requests running (`running`) for QUIET seconds."""
+        return not self.loading and not self.running(now) and now - self.net_at >= QUIET
 
 
 class Viewer:
@@ -1348,8 +1386,10 @@ class Browser:
             ("Page.addScriptToEvaluateOnNewDocument", {"source": UI_JS, "worldName": UI_WORLD, "runImmediately": True}))
         scheme = self.browsers.scheme
         themed = ((SCHEME_CALL, scheme_params(scheme)),) if scheme else ()   # the platform's theme: `set_scheme`
+        network = ("Network.enable", {"maxTotalBufferSize": NETWORK_BUFFER, "maxResourceBufferSize": NETWORK_BUFFER})
         for method, params in (*hints, ("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("DOM.enable", {}),
-                               ("Overlay.enable", {}), ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
+                               network, ("Overlay.enable", {}),
+                               ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
                                *themed, *windowless, *native):
             try:
                 cdp.call(method, params, session)
@@ -1453,6 +1493,8 @@ class Browser:
         tab = self._tab_of(session=session)
         if tab is None:
             return
+        if method.startswith("Network."):                # its page's requests, as an idle wait waits on them
+            return tab.network(method, params)
         frame = params.get("frame") or {}
         if method == "Page.frameStartedLoading" and params.get("frameId") == tab.target:
             tab.loading, tab.starts = True, tab.starts + 1
@@ -4087,7 +4129,41 @@ def instructions() -> str:
         "at a step that opens another page, and look at it before going on.\n\n"
         "While the user watches, each action is shown to them a moment before it is done, and they can stop you with "
         "Esc. Then every action on the page is refused until their next message: tell them where you stopped, and "
-        "wait for it.").strip()
+        "wait for it.\n\n"
+        "## Waiting for the page\n\n"
+        "Never pause with sleep() or loop over snapshots to see whether something has happened: say what the page "
+        "will show, and the Browser waits for it, going on the moment it shows.\n"
+        "- After an action whose effect takes a while -- a save, an API being turned on, a click that opens another "
+        "page -- give the action `wait`: what the page shows once it has taken effect. E.g. `{\"until\": [{\"js\": "
+        "\"document.body.innerText.includes('API enabled')\"}], \"seconds\": 60}`; `{\"loaded\": true}` after a click "
+        "that opens another page; `{\"idle\": true}` when all you know is that the page will settle. Its result says "
+        "what was met, or what is not so yet.\n"
+        "- To wait without acting -- the page is still working, a list still filling -- call `wait` with the same "
+        "arguments. In `steps`, a step can be a `wait`, or carry one.\n"
+        "- Write `until` from what the page shows once it is DONE: a heading or message (\"API enabled\"), the address, "
+        "a button enabled, a row added -- not that what it showed before is gone: many pages show a step in between "
+        "(\"Enabling...\") first. Check `document` and `location` rather than a `ref`: what you wait for often replaces "
+        "the element.\n"
+        f"- A wait lasts {WAIT_DEFAULT:g} s unless you give `seconds`, {WAIT_MOST:g} at most. In a galaxia_exec "
+        "program it counts against the program's time (120 s unless you give `timeout`): make a long wait a call of "
+        "its own.\n"
+        "- What only the user can do -- tick a box, sign in, pay -- don't wait for in the page: tell them what to do, "
+        "and end your turn; their next message tells you it is done.\n\n"
+        "## Calling from a program\n\n"
+        "In a galaxia_exec program, `b = galaxia.app(\"browser\")` gives each tool as a function: its required "
+        "arguments by position, in this order, the rest by name (and `instance=`, where you may use several "
+        "Browsers) -- no need for help():\n" + _calls()).strip()
+
+
+def _calls() -> str:
+    """Each tool as a galaxia_exec program calls it (Galaxia's exec/galaxia.py `_function`: its required arguments
+    first, then the rest, each in its schema's order), one line each, for `instructions`."""
+    lines = []
+    for t in TOOLS:
+        props, required = t["inputSchema"].get("properties") or {}, set(t["inputSchema"].get("required") or [])
+        named = [k for k in props if k in required] + [f"{k}=" for k in props if k not in required]
+        lines.append(f"- {t['name']}({', '.join(named)})")
+    return "\n".join(lines)
 
 
 def _tool(name: str, description: str, properties: Optional[dict] = None, required: Optional[list] = None) -> dict:
@@ -4141,40 +4217,118 @@ EXPECT_JS = r"""(() => {
 })()"""
 
 
-def _checks(name: str, raw) -> List[dict]:
-    """An action's `expect` as the agent gave it: [{js, ref?, tab?}] -- a check alone, or a bare expression, taken as
-    one; `tab` numbered from 1, as `tabs` lists them.
+def _checks(name: str, raw, word: str = "expect") -> List[dict]:
+    """An action's `expect` as the agent gave it (`word`: or a wait's `until`): [{js, ref?, tab?}] -- a check alone, or
+    a bare expression, taken as one; `tab` numbered from 1, as `tabs` lists them.
     A BrowserError if there is none, or one checks nothing."""
     if isinstance(raw, (str, dict)):
         raw = [raw]
     if not isinstance(raw, list) or not raw:
+        if word != "expect":
+            raise BrowserError(f"Not done: `{word}` needs checks of what you wait for -- [{{\"js\": ...}}], each true "
+                               "once the page is so. E.g. [{\"js\": \"location.pathname.endsWith('/metrics')\"}].")
         raise BrowserError(f"Not done: {name} needs `expect` -- checks of what it relies on that the user could have "
                            "changed, as they may be using the page while you think. E.g. [{\"ref\": \"e7\", \"js\": "
                            "\"el.innerText.includes('Invoice #4411')\"}]. Call it again with them.")
     if len(raw) > MAX_CHECKS:
-        raise BrowserError(f"Not done: at most {MAX_CHECKS} checks in `expect`")
+        raise BrowserError(f"Not done: at most {MAX_CHECKS} checks in `{word}`")
     out = []
     for i, c in enumerate(raw, 1):
         c = {"js": c} if isinstance(c, str) else c
         js = c.get("js") if isinstance(c, dict) else None
         if not isinstance(js, str) or not js.strip():
-            raise BrowserError(f"Not done: expect {i} has no `js`: a JavaScript expression, true if the page is as "
-                               f"this action needs it")
+            raise BrowserError(f"Not done: {word} {i} has no `js`: a JavaScript expression, true if the page is as "
+                               + ("this action needs it" if word == "expect" else "you wait for"))
         if LITERAL.fullmatch(js):
-            raise BrowserError(f"Not done: expect {i} ({js.strip()}) is the same whatever the page shows: check what "
-                               f"this action relies on that the user could have changed")
+            raise BrowserError(f"Not done: {word} {i} ({js.strip()}) is the same whatever the page shows: "
+                               + ("check what this action relies on that the user could have changed" if word == "expect"
+                                  else "wait for something the page changes"))
         ref, tab = c.get("ref"), c.get("tab")
         if tab is not None and not (isinstance(tab, int) and not isinstance(tab, bool) and tab >= 1
                                     or isinstance(tab, str) and tab.strip().isdigit() and int(tab) >= 1):
-            raise BrowserError(f"Not done: expect {i}'s `tab` ({json.dumps(tab)}) is not a tab's number: 1 for the "
+            raise BrowserError(f"Not done: {word} {i}'s `tab` ({json.dumps(tab)}) is not a tab's number: 1 for the "
                                "first, as `tabs` lists them")
         out.append({"js": js, **({"ref": str(ref)} if ref else {}), **({"tab": int(tab)} if tab is not None else {})})
     return out
 
 
+#: What a wait waits for (the wait tool's arguments, and an action's `wait`): any of these, all of them true at once.
+UNTIL = {"type": "array", "minItems": 1, "maxItems": MAX_CHECKS,
+         "description": "Checks of what you wait for, in expect's form ({js, ref?, tab?}): JavaScript about the page, "
+                        "looked at again every quarter second until every one is true -- e.g. [{\"js\": "
+                        "\"location.pathname.endsWith('/metrics')\"}], [{\"js\": \"!document.querySelector("
+                        "'[role=progressbar]')\"}], [{\"js\": \"document.body.innerText.includes('API enabled')\"}]. "
+                        "Prefer document and location to a `ref`: what you wait for often replaces the element.",
+         "items": EXPECT["items"]}
+WAITS = {
+    "until": UNTIL,
+    "text": {"type": "string", "description": "until this text shows in the page"},
+    "loaded": {"type": "boolean", "description": "until the page has loaded"},
+    "idle": {"type": "boolean", "description": "until the page has loaded and no request of its has run for "
+                                               f"{QUIET:g} s (but long-lived ones: a long poll, a WebSocket)"},
+    "seconds": {"type": "number", "description": f"the most to wait: {WAIT_DEFAULT:g} by default, {WAIT_MOST:g} at "
+                                                 "most"},
+    "says": {"type": "string", "description": "what you wait for, in a few words the user sees: 'the API to be "
+                                              "enabled'"},
+}
+#: An action's `wait`: what it waits for after the action, as the wait tool would -- its arguments not spelled out
+#: again in each tool's schema (the wait tool's has them): every agent is given every tool's schema.
+THEN_WAIT = {"type": "object",
+             "description": "After the action, wait as the wait tool does (its arguments) for what shows it took "
+                            "effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."}
+
+
+def _wait_spec(raw, alone: bool) -> dict:
+    """What a wait waits for, as the agent gave it (the wait tool's arguments, `alone`; else an action's `wait`):
+    {until, text, loaded, idle, seconds, says} -- or, the wait tool's with none of these but `seconds`, {pause}. A
+    BrowserError if it is not one."""
+    if isinstance(raw, str):                             # (as some harnesses pass an object: its JSON)
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            pass
+    if not isinstance(raw, dict):
+        raise BrowserError("Not done: `wait` is what to wait for after the action -- {\"until\": [checks]}, "
+                           "{\"text\": ...}, {\"loaded\": true} or {\"idle\": true}, and `seconds`")
+    seconds = raw.get("seconds")
+    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds < 0):
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            raise BrowserError(f"Not done: `seconds` ({json.dumps(seconds)}) is not a number of seconds") from None
+    text = raw.get("text")
+    spec = {"until": _checks("wait", raw["until"], "until") if raw.get("until") is not None else [],
+            "text": str(text) if text not in (None, "") else "", "loaded": raw.get("loaded") in (True, "true"),
+            "idle": raw.get("idle") in (True, "true"), "says": str(raw.get("says") or "").strip()}
+    if not (spec["until"] or spec["text"] or spec["loaded"] or spec["idle"]):
+        if alone:
+            return {"pause": max(0.0, min(float(seconds if seconds is not None else 1), WAIT_MOST))}
+        raise BrowserError("Not done: `wait` names nothing to wait for: give `until` (checks), `text`, `loaded` or "
+                           "`idle`")
+    spec["seconds"] = max(0.0, min(float(seconds if seconds is not None else WAIT_DEFAULT), WAIT_MOST))
+    return spec
+
+
+def _waiting_for(spec: dict) -> str:
+    """What a wait waits for, as the agent and the user are told it: its `says`, else its conditions'."""
+    if spec.get("says"):
+        return spec["says"]
+    out = []
+    if spec["until"]:
+        out.append("its check" if len(spec["until"]) == 1 else f"its {len(spec['until'])} checks")
+    if spec["text"]:
+        out.append(f"{_q(spec['text'])} to show")
+    if spec["idle"]:
+        out.append("the page to be idle")
+    elif spec["loaded"]:
+        out.append("the page to load")
+    return " and ".join(out)
+
+
 def _acting(name: str, description: str, properties: Optional[dict] = None, required: Optional[list] = None) -> dict:
-    """A tool that acts on the page (ACTS): its `expect` required."""
-    return _tool(name, description, {**(properties or {}), "expect": EXPECT}, [*(required or []), "expect"])
+    """A tool that acts on the page (ACTS): its `expect` required; `wait`, what to wait for after it (THEN_WAIT)."""
+    return _tool(name, description, {**(properties or {}), "expect": EXPECT, "wait": THEN_WAIT},
+                 [*(required or []), "expect"])
 
 
 TOOLS = [
@@ -4206,15 +4360,18 @@ TOOLS = [
     _tool("tabs", "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1).",
           {"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "index": {"type": "integer"},
            "url": {"type": "string"}, "expect": {**EXPECT, "description": "needed to open, switch or close: "
-                                                         + EXPECT["description"]}}),
+                                                         + EXPECT["description"]}, "wait": THEN_WAIT}),
     _tool("screenshot", "A picture of the page as shown (the user's view), or of an element; `full`: the whole page.",
           {"ref": REF, "full": {"type": "boolean"}}),
     _tool("console", "The page's console: its messages, errors and failed loads, latest last; `clear`: then forgotten.",
           {"clear": {"type": "boolean"}}),
     _acting("evaluate", "Run a JavaScript expression in the page (awaited), its value as JSON; with `ref`, the element "
           "is `el`.", {"expression": {"type": "string"}, "ref": REF, "says": SAYS}, ["expression", "says"]),
-    _tool("wait", "Wait until `text` shows in the page (at most `seconds`, 10 by default, 60 at most), or for `seconds`.",
-          {"text": {"type": "string"}, "seconds": {"type": "number"}}),
+    _tool("wait", "Wait until the page is as you need it, instead of a pause or a loop of snapshots: until every check "
+          "in `until` is true, `text` shows, it has `loaded`, or it is `idle` -- all you give, at once. It looks again "
+          f"every {WAIT_EVERY:g} s, returns as soon as they hold, and fails after `seconds` ({WAIT_DEFAULT:g} by default, "
+          f"{WAIT_MOST:g} at most), saying what is not so yet. The user may use the page meanwhile; what they did is "
+          "told. `seconds` alone: a fixed pause, only when nothing on the page will show it is time.", dict(WAITS)),
     _tool("dialog", "Answer the page's alert, confirm or prompt: accept (with `text` for a prompt) or dismiss it.",
           {"accept": {"type": "boolean"}, "text": {"type": "string"}}, ["accept"]),
     _acting("upload", "Give a file input files from this machine.",
@@ -4493,6 +4650,7 @@ class Browsers:
         acts = name in ACTS and not (name == "tabs" and (args.get("action") or "list") == "list")
         listed, formed = acts or name == "dialog", name not in ACTS     # shown done or not; its call as it should be
         ctx = _context(b, name, args)
+        then: Optional[dict] = None                      # what it waits for after the action (its `wait`)
         with b.lock:
             b.doing, b.doing_tool, b.on, b.checked = _phrases(b, name, args, None, ctx)[0], name, None, []
             b.doing_cue = _cue(name, args)
@@ -4514,6 +4672,8 @@ class Browsers:
                                        "the user, who sees them as it runs: 'reading the result links'. Call it again "
                                        "with it.")
                 b.checked, formed = checks, True
+                if args.get("wait") is not None:
+                    then = _wait_spec(args["wait"], alone=False)
             if listed and b.halt.is_set():               # the user stopped it (Esc): until their next message
                 raise BrowserError(HALTED)
             if acts:
@@ -4529,7 +4689,8 @@ class Browsers:
             self._reread(b)
             if listed:
                 self._done(b, name, args, ctx, got, begun)
-            return self._meanwhile(b, got, begun) if acts else got
+            got = self._meanwhile(b, got, begun) if acts else got
+            return self._then(b, got, then) if then is not None and not got.get("isError") else got
         except BrowserError as exc:
             if listed and formed:                        # (a call missing its checks: the agent's slip, not shown)
                 self._refused(b, name, args, ctx, str(exc))
@@ -5198,27 +5359,109 @@ class Browsers:
         return _result(text if len(text) <= MAX_EVAL else text[:MAX_EVAL] + f"… ({len(text)} characters)")
 
     def _t_wait(self, b: Browser, args: dict) -> dict:
-        tab = b.tab()
+        spec = _wait_spec(args, alone=True)
+        if "pause" in spec:
+            if b.halt.is_set():
+                raise BrowserError(HALTED)
+            time.sleep(spec["pause"])
+            return _result(f"Waited {spec['pause']:g} s (a fixed pause: wait for what the page will show instead -- "
+                           "`until`, `text`, `loaded` or `idle` -- and you go on as soon as it does).")
+        begun = time.time()
+        said = self._wait(b, spec, begun)
+        return _result(said[0].upper() + said[1:] + self._wait_said(b, begun))
+
+    def _wait(self, b: Browser, spec: dict, begun: float) -> str:
+        """`spec` waited for (`_wait_spec`) in the tab shown as it begins -- its conditions looked at every WAIT_EVERY
+        seconds (`_unmet`), holding nothing: the user's input never waits on it -> "met after 3.2 s: ...". A
+        BrowserError once `seconds` pass with one not so yet, saying which; and at once if the user stops the agent
+        (Esc), its tab is closed or a dialog opens in it."""
         cdp = self.chrome.cdp()
-        seconds = max(0.0, min(float(args.get("seconds") or (10 if args.get("text") else 1)), 60.0))
-        text = args.get("text")
-        if not text:
-            time.sleep(seconds)
-            return _result(f"Waited {seconds:g} s.")
-        b.acting_on(f"waiting for {json.dumps(str(text))}")
-        end = time.time() + seconds
+        self._let_go(b)                                  # (an action's, before: the user's input never held up)
+        tab = b.tab()
+        b.acting_on(f"waiting for {_waiting_for(spec)}")
+        end = begun + spec["seconds"]
         while True:
+            if b.halt.is_set():
+                raise BrowserError(HALTED)
+            with b.lock:
+                gone = tab not in b.tabs
+            if gone:
+                raise BrowserError("Not met: its tab was closed while you waited." + self._since(b, begun))
+            if tab.dialog:
+                d = tab.dialog
+                raise BrowserError(f"Not met: the page shows {_a(d.get('type')).lower()} dialog: "
+                                   f"{json.dumps(d.get('message', ''))} -- answer it with the dialog tool first.")
+            unmet = self._unmet(cdp, b, tab, spec)
+            now = time.time()
+            if not unmet:
+                return f"met after {now - begun:.1f} s: {_waiting_for(spec)}."
+            if now >= end:
+                b._retitle(tab)
+                raise BrowserError(f"Not met in {spec['seconds']:g} s ({_waiting_for(spec)}): " + "; ".join(unmet)
+                                   + f".\nThe page is {json.dumps(tab.title or '')} — {tab.url}"
+                                   + (" (still loading)." if tab.loading else ".") + self._since(b, begun))
+            time.sleep(min(WAIT_EVERY, max(0.0, end - now)))
+
+    def _unmet(self, cdp: Cdp, b: Browser, tab: Tab, spec: dict) -> List[str]:
+        """What a wait waits for that is not so yet, each as the agent is told it: none, all of it holds."""
+        out, now = [], time.time()
+        if (spec["loaded"] or spec["idle"]) and tab.loading:
+            out.append("the page is still loading")
+        elif spec["idle"] and not tab.idle(now):
+            running = tab.running(now)
+            if running:
+                out.append(f"{len(running)} of its requests still running ({running[0][:120]}"
+                           + (", ..." if len(running) > 1 else "") + ")")
+            else:
+                out.append(f"a request of its ended under {QUIET:g} s ago")
+        checks = list(spec["until"])
+        if spec["text"]:
+            checks.append({"js": f"document.body !== null && document.body.innerText.includes({json.dumps(spec['text'])})",
+                           "text": spec["text"]})
+        for i, c in enumerate(checks, 1):
+            what = f"{_q(c['text'])} does not show" if "text" in c else f"until {i}"
             try:
-                got = cdp.call("Runtime.evaluate", {"returnByValue": True, "expression":
-                               f"(document.body ? document.body.innerText : '').includes({json.dumps(str(text))})"},
-                               tab.session, timeout=5)
-                if (got.get("result") or {}).get("value"):
-                    return _result(f"{json.dumps(str(text))} shows in the page.")
-            except BrowserError:
-                pass
-            if time.time() >= end:
-                raise BrowserError(f"{json.dumps(str(text))} did not show in {seconds:g} s")
-            time.sleep(0.3)
+                at, node = tab, None
+                if c.get("ref"):
+                    at, node, _ = b.resolve(c["ref"], show=False, wait=EXPECT_WAIT)
+                elif c.get("tab") is not None:
+                    at = b.tab(c["tab"] - 1)
+                ok, _ = self._check(cdp, b, at, c["js"], node)
+            except Unanswered:
+                out.append(f"{what}: its page answers nothing (busy, or opening another)" if "text" not in c else what)
+                continue
+            except BrowserError as exc:
+                out.append(f"{what}: {exc}" if "text" not in c else what)
+                continue
+            if ok is not True:
+                out.append(what if "text" in c else f"{what} is still false: {c['js']}" if ok is False
+                           else f"{what} failed: {ok}")
+        return out
+
+    def _then(self, b: Browser, got: dict, spec: dict) -> dict:
+        """An action's result, then its `wait` waited for (`_wait`): what it met, or -- the action done all the same --
+        what is not so yet, an error (so `steps` stops there)."""
+        begun = time.time()
+        try:
+            said = "Then " + self._wait(b, spec, begun) + self._wait_said(b, begun)
+        except BrowserError as exc:
+            text = str(exc)
+            said = ("It was done; then the user stopped you (Esc) while you waited for " + _waiting_for(spec) + ".\n"
+                    + text.split("\n", 1)[-1]) if text == HALTED else \
+                "It was done, but then not met: " + text[len("Not met: "):] if text.startswith("Not met: ") else \
+                "It was done, but then " + text[0].lower() + text[1:]
+            return {**got, "content": [*(got.get("content") or []), {"type": "text", "text": said}], "isError": True}
+        return {**got, "content": [*(got.get("content") or []), {"type": "text", "text": said}]}
+
+    def _wait_said(self, b: Browser, begun: float) -> str:
+        """After a wait (begun at `begun`): the page it ended on, and what the user did meanwhile."""
+        tab = b.tab()
+        b._retitle(tab)
+        with b.lock:
+            did = [w for t, w in b.lately if begun < t][-SINCE_TOLD:]
+            b.told = max(b.told, time.time())
+        return (f" The page is {json.dumps(tab.title or '')} — {tab.url}" + (" (still loading)." if tab.loading else ".")
+                + (" Meanwhile, the user: " + "; ".join(did) + "." if did else ""))
 
     def _t_dialog(self, b: Browser, args: dict) -> dict:
         done = b.answer_dialog(bool(args.get("accept")), args.get("text") if isinstance(args.get("text"), str) else None,

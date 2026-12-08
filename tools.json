@@ -71,6 +71,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -124,6 +128,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -172,6 +180,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -222,6 +234,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -267,6 +283,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -323,6 +343,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -365,6 +389,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -405,6 +433,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -444,6 +476,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -483,6 +519,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -537,6 +577,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    }
   },
@@ -614,6 +658,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [
@@ -626,15 +674,55 @@
  },
  {
   "name": "wait",
-  "description": "Wait until `text` shows in the page (at most `seconds`, 10 by default, 60 at most), or for `seconds`.",
+  "description": "Wait until the page is as you need it, instead of a pause or a loop of snapshots: until every check in `until` is true, `text` shows, it has `loaded`, or it is `idle` -- all you give, at once. It looks again every 0.25 s, returns as soon as they hold, and fails after `seconds` (30 by default, 280 at most), saying what is not so yet. The user may use the page meanwhile; what they did is told. `seconds` alone: a fixed pause, only when nothing on the page will show it is time.",
   "input_schema": {
    "type": "object",
    "properties": {
+    "until": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 20,
+     "description": "Checks of what you wait for, in expect's form ({js, ref?, tab?}): JavaScript about the page, looked at again every quarter second until every one is true -- e.g. [{\"js\": \"location.pathname.endsWith('/metrics')\"}], [{\"js\": \"!document.querySelector('[role=progressbar]')\"}], [{\"js\": \"document.body.innerText.includes('API enabled')\"}]. Prefer document and location to a `ref`: what you wait for often replaces the element.",
+     "items": {
+      "type": "object",
+      "properties": {
+       "js": {
+        "type": "string"
+       },
+       "ref": {
+        "type": "string",
+        "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+       },
+       "tab": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "the tab whose page it runs in"
+       }
+      },
+      "required": [
+       "js"
+      ]
+     }
+    },
     "text": {
-     "type": "string"
+     "type": "string",
+     "description": "until this text shows in the page"
+    },
+    "loaded": {
+     "type": "boolean",
+     "description": "until the page has loaded"
+    },
+    "idle": {
+     "type": "boolean",
+     "description": "until the page has loaded and no request of its has run for 0.5 s (but long-lived ones: a long poll, a WebSocket)"
     },
     "seconds": {
-     "type": "number"
+     "type": "number",
+     "description": "the most to wait: 30 by default, 280 at most"
+    },
+    "says": {
+     "type": "string",
+     "description": "what you wait for, in a few words the user sees: 'the API to be enabled'"
     }
    }
   },
@@ -700,6 +788,10 @@
        "js"
       ]
      }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
     }
    },
    "required": [

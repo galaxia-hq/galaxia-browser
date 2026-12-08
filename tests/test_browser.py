@@ -1603,7 +1603,144 @@ class ExpectTest(ChromeBase):
                       "page", self.said(got))
 
 
+#: A page whose Enable button turns the API on after a request of `ms` milliseconds (the site's /slow), and whose
+#: "I agree" box only the user ticks.
+ENABLE = """<!doctype html><title>Gmail API</title><h1>Gmail API</h1>
+<button id="go" onclick="go()">Enable</button> <p id="out">off</p>
+<label><input type="checkbox" id="agree"> I agree</label>
+<script>
+function go() {
+  out.textContent = 'turning on';
+  fetch('/slow?ms=' + (window.ms || 1500)).then((r) => r.text()).then(() => { out.textContent = 'API enabled'; });
+}
+setTimeout(() => { document.title = 'Gmail API ready'; document.body.insertAdjacentHTML('beforeend', '<p>ready</p>'); },
+           window.later || 800);
+</script>"""
+
+
 @unittest.skipUnless(browser.available(), "no Chrome here")
+class WaitTest(ChromeBase):
+    """Waiting for the page, against a real Chrome: the wait tool, and an action's `wait` -- going on the moment what
+    it waits for holds, saying what is not so yet when it doesn't, never holding up the user's input."""
+
+    def setUp(self):
+        super().setUp()
+        root = self.root
+        self.write("enable.html", ENABLE)
+
+        class Site(http.server.SimpleHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/slow"):
+                    time.sleep(int(self.path.split("ms=", 1)[1]) / 1000)
+                    self.send_response(200)
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+                    return
+                super().do_GET()
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Site, directory=root))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.text("navigate", url=f"http://localhost:{server.server_address[1]}/enable.html")
+        self.outline = self.text("snapshot")
+        self.enable = self.ref(self.outline, 'button "Enable')
+
+    def said(self, got: dict) -> str:
+        return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+    def test_an_action_s_wait_goes_on_the_moment_the_page_shows_it_took_effect(self):
+        begun = time.time()
+        got = self.call("click", ref=self.enable, wait={"until": [{"js": "out.textContent === 'API enabled'"}],
+                                                        "seconds": 10, "says": "the API to be enabled"})
+        took = time.time() - begun
+        said = self.said(got)
+        self.assertFalse(got.get("isError"), said)
+        self.assertIn('Clicked button "Enable"', said)
+        self.assertRegex(said, r"Then met after \d+\.\d s: the API to be enabled\. The page is \"Gmail API")
+        self.assertGreater(took, 1.4)                    # (its request takes 1.5 s)
+        self.assertLess(took, 4)                         # not the 10 s it could have waited
+        self.assertEqual(self.js("out.textContent"), "API enabled")
+
+    def test_the_wait_tool_until_its_checks_text_and_idle(self):
+        got = self.call("wait", text="ready", seconds=10)
+        self.assertRegex(self.said(got), r"^Met after \d+\.\d s: \"ready\" to show\. The page is \"Gmail API ready\"")
+        self.text("click", ref=self.enable)              # its request runs 1.5 s
+        self.assertEqual(self.b.tab().running(time.time())[0].split("?")[0][-5:], "/slow")
+        begun = time.time()
+        said = self.text("wait", idle=True, seconds=10)
+        self.assertGreater(time.time() - begun, 1.0, said)
+        self.assertTrue(said.startswith("Met after") and "the page to be idle" in said, said)
+        self.assertEqual(self.js("out.textContent"), "API enabled")   # idle: its request done
+        self.assertTrue(self.text("wait", loaded=True).startswith("Met after 0.0 s: the page to load."))
+
+    def test_not_met_in_time_says_what_is_not_so_yet_and_an_action_s_is_still_done(self):
+        got = self.call("wait", until=[{"js": "out.textContent === 'never'"}, {"js": "document.title !== ''"}],
+                        seconds=0.5)
+        said = self.said(got)
+        self.assertTrue(got.get("isError"))
+        self.assertTrue(said.startswith("Not met in 0.5 s (its 2 checks): until 1 is still false: "
+                                        "out.textContent === 'never'.\nThe page is"), said)
+        self.assertNotIn("until 2", said)                # the one that holds: not said
+        self.call("evaluate", expression="window.ms = 60000", says="slowing the site")
+        got = self.call("click", ref=self.enable, wait={"idle": True, "seconds": 0.5})
+        said = self.said(got)
+        self.assertTrue(got.get("isError"), said)
+        self.assertIn('Clicked button "Enable"', said)
+        self.assertIn("It was done, but then not met in 0.5 s (the page to be idle): 1 of its requests still running "
+                      "(http://localhost:", said)
+        self.assertEqual(self.js("out.textContent"), "turning on")   # the click: done
+        got = self.call("steps", steps=[{"tool": "wait", "until": [{"js": "out.textContent === 'never'"}], "seconds": 0.3},
+                                        {"tool": "click", "ref": self.enable, "expect": HOLDS}])
+        self.assertTrue(got.get("isError"))
+        self.assertIn("Stopped there: step 2 not run.", self.said(got))
+
+    def test_the_user_s_input_never_waits_on_a_wait_and_what_they_did_meanwhile_is_told(self):
+        """The agent waits for the box only the user ticks; the user ticks it in the view meanwhile, at once."""
+        agree = self.ref(self.outline, 'checkbox "I agree')
+        out: dict = {}
+        waiting = threading.Thread(target=lambda: out.update(got=self.call(
+            "wait", until=[{"js": "document.getElementById('agree').checked"}], seconds=20, says="you to tick I agree")))
+        waiting.start()
+        time.sleep(0.6)
+        begun = time.time()
+        self.click_as_user(agree)
+        self.assertLess(time.time() - begun, 1.0, "the user's click held up by the wait")
+        waiting.join(10)
+        said = self.said(out["got"])
+        self.assertTrue(said.startswith("Met after"), said)
+        self.assertIn("you to tick I agree.", said)
+        self.assertRegex(said, r"Meanwhile, the user: [^.]*checkbox \"I agree\"")
+
+    def test_the_user_s_esc_ends_a_wait_at_once(self):
+        out: dict = {}
+        waiting = threading.Thread(target=lambda: out.update(got=self.call(
+            "wait", until=[{"js": "out.textContent === 'never'"}], seconds=20)))
+        begun = time.time()
+        waiting.start()
+        time.sleep(0.4)
+        self.b.stop()
+        waiting.join(5)
+        self.assertLess(time.time() - begun, 3)
+        self.assertEqual(self.said(out["got"]), browser.HALTED)
+
+    def test_what_a_wait_takes(self):
+        for args, says in (({"until": [{"js": "true"}]}, "until 1 (true) is the same whatever the page shows"),
+                           ({"until": []}, "`until` needs checks of what you wait for"),
+                           ({"seconds": "soon", "text": "x"}, "`seconds` (\"soon\") is not a number")):
+            got = self.call("wait", **args)
+            self.assertTrue(got.get("isError"), args)
+            self.assertIn(says, self.said(got))
+        got = self.call("click", ref=self.enable, wait={"seconds": 3})
+        self.assertIn("`wait` names nothing to wait for", self.said(got))
+        self.assertEqual(self.js("out.textContent"), "off", "refused before the click")
+        self.assertTrue(self.text("wait", seconds=0.1).startswith("Waited 0.1 s (a fixed pause: wait for what the page"))
+        self.assertIn("wait=", browser.instructions())
+
+
 @unittest.skipUnless(browser.available(), "no Chrome here")
 class ToldTest(ChromeBase):
     """What the agent did, as the user is shown it (`Browser.show`, the state's `actions`): in the past tense, naming

@@ -37,3 +37,35 @@ The user may be using the browser at any moment, also while you are thinking and
 Each call you make is a round trip the user waits through. When you know your next few actions without looking at the page again -- filling in a form's fields, typing a search and pressing Enter, ticking several boxes, then submitting -- do them in one `steps` call, not one call each. Each step is a tool's call as you would make it alone, with its own `expect`; in it, also check what the steps before it should have done (the field you typed into holds your text, the menu you opened is open), so a step that went wrong stops the rest. The steps run in order and stop at the first that is not done. Pass `snapshot: true` to get the page after them instead of taking a snapshot in another call. Steps can act only on elements you have seen: end them at a step that opens another page, and look at it before going on.
 
 While the user watches, each action is shown to them a moment before it is done, and they can stop you with Esc. Then every action on the page is refused until their next message: tell them where you stopped, and wait for it.
+
+## Waiting for the page
+
+Never pause with sleep() or loop over snapshots to see whether something has happened: say what the page will show, and the Browser waits for it, going on the moment it shows.
+- After an action whose effect takes a while -- a save, an API being turned on, a click that opens another page -- give the action `wait`: what the page shows once it has taken effect. E.g. `{"until": [{"js": "document.body.innerText.includes('API enabled')"}], "seconds": 60}`; `{"loaded": true}` after a click that opens another page; `{"idle": true}` when all you know is that the page will settle. Its result says what was met, or what is not so yet.
+- To wait without acting -- the page is still working, a list still filling -- call `wait` with the same arguments. In `steps`, a step can be a `wait`, or carry one.
+- Write `until` from what the page shows once it is DONE: a heading or message ("API enabled"), the address, a button enabled, a row added -- not that what it showed before is gone: many pages show a step in between ("Enabling...") first. Check `document` and `location` rather than a `ref`: what you wait for often replaces the element.
+- A wait lasts 30 s unless you give `seconds`, 280 at most. In a galaxia_exec program it counts against the program's time (120 s unless you give `timeout`): make a long wait a call of its own.
+- What only the user can do -- tick a box, sign in, pay -- don't wait for in the page: tell them what to do, and end your turn; their next message tells you it is done.
+
+## Calling from a program
+
+In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a function: its required arguments by position, in this order, the rest by name (and `instance=`, where you may use several Browsers) -- no need for help():
+- snapshot(ref=)
+- click(ref, expect, double=, button=, modifiers=, wait=)
+- type(ref, text, expect, submit=, append=, wait=)
+- press(key, expect, ref=, wait=)
+- select(ref, values, expect, wait=)
+- hover(ref, expect, wait=)
+- scroll(expect, direction=, amount=, ref=, wait=)
+- navigate(url, expect, wait=)
+- back(expect, wait=)
+- forward(expect, wait=)
+- reload(expect, wait=)
+- tabs(action=, index=, url=, expect=, wait=)
+- screenshot(ref=, full=)
+- console(clear=)
+- evaluate(expression, says, expect, ref=, wait=)
+- wait(until=, text=, loaded=, idle=, seconds=, says=)
+- dialog(accept, text=)
+- upload(ref, paths, expect, wait=)
+- steps(steps, snapshot=)

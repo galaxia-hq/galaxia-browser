@@ -21,7 +21,7 @@
    "properties": {
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "double": {
      "type": "boolean"
@@ -90,7 +90,7 @@
    "properties": {
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "text": {
      "type": "string"
@@ -149,7 +149,7 @@
     },
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "expect": {
      "type": "array",
@@ -189,13 +189,13 @@
  },
  {
   "name": "select",
-  "description": "Choose options of a <select> by their value or label.",
+  "description": "Choose options in a drop-down by their text: a <select>, or one a page made itself (a combobox, a menu button), opened and its option clicked as the user would.",
   "input_schema": {
    "type": "object",
    "properties": {
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "values": {
      "type": "array",
@@ -248,7 +248,7 @@
    "properties": {
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "expect": {
      "type": "array",
@@ -306,7 +306,7 @@
     },
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "expect": {
      "type": "array",
@@ -572,7 +572,7 @@
    "properties": {
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "full": {
      "type": "boolean"
@@ -605,7 +605,7 @@
     },
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "says": {
      "type": "string",
@@ -772,6 +772,71 @@
   "handled_by": "backend"
  },
  {
+  "name": "fill",
+  "description": "Fill in several fields in one call, each as the user would: a text field's text replaced, a drop-down's option chosen by its text, a checkbox, radio or switch set true or false. `expect` runs before the first. A field not holding what you last saw is refused: the user may have typed into it.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "fields": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 20,
+     "items": {
+      "type": "object",
+      "properties": {
+       "ref": {
+        "type": "string"
+       },
+       "value": {
+        "type": [
+         "string",
+         "boolean"
+        ]
+       }
+      },
+      "required": [
+       "ref",
+       "value"
+      ]
+     }
+    },
+    "expect": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 20,
+     "description": "Required: checks of what this relies on that the user could have changed, run right before it (your instructions say how), e.g. [{\"ref\": \"e7\", \"js\": \"el.innerText.includes('#4411')\"}]",
+     "items": {
+      "type": "object",
+      "properties": {
+       "js": {
+        "type": "string"
+       },
+       "ref": {
+        "type": "string"
+       },
+       "tab": {
+        "type": "integer",
+        "minimum": 1
+       }
+      },
+      "required": [
+       "js"
+      ]
+     }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
+    }
+   },
+   "required": [
+    "fields",
+    "expect"
+   ]
+  },
+  "handled_by": "backend"
+ },
+ {
   "name": "upload",
   "description": "Give a file input files from this machine.",
   "input_schema": {
@@ -779,7 +844,7 @@
    "properties": {
     "ref": {
      "type": "string",
-     "description": "the element's ref: e12 from a snapshot, or p1 that the user picked"
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
     },
     "paths": {
      "type": "array",

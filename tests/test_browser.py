@@ -2189,6 +2189,147 @@ class ChangesTest(ChromeBase):
         self.assertIn('+     - text: "Order #4"', said)
 
 
+FORM = """<!doctype html><title>Sign up</title><h1>Sign up</h1>
+<label>Name <input id=person></label> <label>Email <input id=email value="old@x.org"></label>
+<label>Size <select id=size><option>Small</option><option>Large</option></select></label>
+<label><input type=checkbox id=news> Newsletter</label>
+<div role=radiogroup aria-label=Plan><label><input type=radio name=plan value=free checked> Free</label>
+<label><input type=radio name=plan value=pro> Pro</label></div>
+<div id=country role=combobox aria-label=Country aria-expanded=false aria-controls=countries tabindex=0
+     onclick="setTimeout(toggle, 300)">Choose a country</div>
+<div id=countries role=listbox hidden><div role=option onclick="pick(this)">United States</div>
+<div role=option onclick="pick(this)">United Kingdom</div><div role=option onclick="pick(this)">Canada</div></div>
+<input id=city role=combobox aria-label=City aria-controls=cities oninput="setTimeout(suggest, 200)">
+<div id=cities role=listbox></div>
+<button id=sort aria-haspopup=menu onclick="menu.hidden = false">Sort</button>
+<div id=menu role=menu hidden><div role=menuitem onclick="sorted(this)">Date</div><div role=menuitem onclick="sorted(this)">Name</div></div>
+<button>Delete</button> <button>Delete</button> <p id=out></p>
+<script>
+function toggle() { countries.hidden = !countries.hidden; country.setAttribute('aria-expanded', !countries.hidden); }
+function pick(o) { country.textContent = o.textContent; countries.hidden = true; country.setAttribute('aria-expanded', false); }
+function suggest() { const v = city.value.toLowerCase();
+  cities.innerHTML = ['Berkeley', 'Boston', 'Berlin'].filter((c) => c.toLowerCase().startsWith(v))
+    .map((c) => `<div role=option onclick="city.value = '${c}'; cities.innerHTML = ''">${c}</div>`).join(''); }
+function sorted(o) { out.textContent = 'sorted by ' + o.textContent; menu.hidden = true; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !countries.hidden) toggle(); });
+</script>"""
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class FillSelectTest(ChromeBase):
+    """`fill`, `select` in a drop-down a page made itself, and an element given by its role and name: what agents did
+    with scripts (`evaluate`) before, done as the user would, each shown and checked."""
+
+    def setUp(self):
+        super().setUp()
+        self.text("navigate", url=self.write("form.html", FORM))
+        self.outline = self.text("snapshot")
+
+    def said(self, got: dict) -> str:
+        return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+    def test_select_opens_a_drop_down_a_page_made_and_clicks_its_option(self):
+        country = self.ref(self.outline, 'combobox "Country')
+        said = self.text("select", ref=country, values=["canada"])
+        self.assertIn('Chose "Canada" in combobox "Country"', said)
+        self.assertEqual(self.js("country.textContent"), "Canada")
+        got = self.call("select", ref=country, values=["United"])          # two match: which?
+        self.assertTrue(got.get("isError"))
+        self.assertIn('2 options match "United": "United States", "United Kingdom"', self.said(got))
+        self.assertIn("no option \"Mexico\": it shows", self.said(self.call("select", ref=country, values=["Mexico"])))
+        self.assertEqual(self.js("country.textContent"), "Canada")
+        self.assertTrue(self.js("countries.hidden"))                       # its list closed again, as it was
+        city = self.ref(self.outline, 'combobox "City')
+        self.assertIn('Chose "Berlin"', self.text("select", ref=city, values=["Berlin"]))   # typed, then its option
+        self.assertEqual(self.js("city.value"), "Berlin")
+        self.assertIn('Chose "Name"', self.text("select", ref=self.ref(self.outline, 'button "Sort'), values=["Name"]))
+        self.assertEqual(self.js("out.textContent"), "sorted by Name")
+        self.assertIn('Chose "Large"', self.text("select", ref=self.ref(self.outline, 'combobox "Size'), values=["Large"]))
+
+    def test_fill_fills_each_field_as_the_user_would_and_tells_what_changed_once(self):
+        r = lambda starts: self.ref(self.outline, starts)                 # noqa: E731
+        got = self.call("fill", fields=[
+            {"ref": r('textbox "Name'), "value": "Ana"}, {"ref": r('textbox "Email'), "value": "ana@x.org"},
+            {"ref": r('combobox "Size'), "value": "Large"}, {"ref": r('checkbox "Newsletter'), "value": True},
+            {"ref": r('radio "Pro'), "value": "true"}, {"ref": r('combobox "Country'), "value": "Canada"}],
+            expect=[{"ref": r('textbox "Name'), "js": "el.value === ''"}])
+        said = self.said(got)
+        self.assertFalse(got.get("isError"), said)
+        self.assertIn('Field 1 of 6, type: Typed 3 characters into textbox "Name"', said)
+        self.assertIn("Field 6 of 6, select:", said)
+        self.assertEqual(said.count("What changed on the page"), 1)
+        self.assertEqual(self.js("[person.value, email.value, size.value, news.checked, "
+                                 "document.querySelector('[value=pro]').checked, country.textContent].join()"),
+                         "Ana,ana@x.org,Large,true,true,Canada")
+        texts = [a["text"] for a in self.b.state()["actions"]]
+        self.assertIn('Typed "Ana" into "Name"', texts)                    # each shown the user
+        got = self.call("fill", fields=[{"ref": r('checkbox "Newsletter'), "value": True}], expect=HOLDS)
+        self.assertIn("is already on", self.said(got))
+        got = self.call("fill", fields=[{"ref": r('heading "Sign up'), "value": "x"}], expect=HOLDS)
+        self.assertIn("not a field", self.said(got))
+        self.assertIn("needs `expect`", self.said(self.bs.call(self.key, "fill", {"fields": [{"ref": r('textbox "Name'),
+                                                                                                   "value": "x"}]})))
+
+    def test_fill_never_writes_over_what_the_user_typed_unseen(self):
+        name = self.ref(self.outline, 'textbox "Name')
+        self.js("person.value = 'Jane D'")                                  # typed by the user while the agent thought
+        got = self.call("fill", fields=[{"ref": name, "value": "Ana"}], expect=HOLDS)
+        said = self.said(got)
+        self.assertTrue(got.get("isError"))
+        self.assertIn(f'Not done: {name} (textbox) is "Jane D" now; you last saw it empty', said)
+        self.assertIn("to fill it anyway, fill it again", said)
+        self.assertIn('~ - textbox "Name"', said)                          # the page as it is now: seen
+        self.assertEqual(self.js("person.value"), "Jane D")
+        self.assertFalse(self.call("fill", fields=[{"ref": name, "value": "Ana"}], expect=HOLDS).get("isError"))
+        self.assertEqual(self.js("person.value"), "Ana")
+
+    def test_fill_s_checks_run_before_its_first_field(self):
+        name, email = self.ref(self.outline, 'textbox "Name'), self.ref(self.outline, 'textbox "Email')
+        got = self.call("fill", fields=[{"ref": name, "value": "Ana"}, {"ref": email, "value": "a@x.org"}],
+                        expect=[{"ref": name, "js": "el.value === 'someone'"}])
+        self.assertTrue(got.get("isError"))
+        self.assertIn("Field 1 of 2, type: Not done: expect 1 is false", self.said(got))
+        self.assertEqual(self.js("person.value + '|' + email.value"), "|old@x.org")   # neither filled
+
+    def test_an_element_given_by_its_role_and_name(self):
+        self.text("click", ref='button "Sort"')
+        self.assertTrue(self.until(lambda: self.js("!menu.hidden")))
+        self.text("click", ref='menuitem "Date"', expect=[{"ref": 'menuitem "Date"', "js": "el.innerText === 'Date'"}])
+        self.assertEqual(self.js("out.textContent"), "sorted by Date")
+        got = self.call("click", ref='button "Nope"')
+        self.assertIn('no button "Nope" on the page shown', got["content"][0]["text"])
+        got = self.call("click", ref='button "Delete"')
+        self.assertRegex(got["content"][0]["text"], r'2 elements are button "Delete": e\d+, e\d+ -- give the ref')
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class FramesTest(ChromeBase):
+    """A frame of the page's own site (a sign-in box, an editor's text frame, PeopleSoft's popups): its elements in
+    the snapshot under its Iframe line, acted on and checked by their refs as any other."""
+
+    def test_a_frame_of_the_same_site_is_outlined_and_acted_in(self):
+        self.write("inner.html", "<!doctype html><title>Inner</title><label>Code <input id=code></label>"
+                                 "<button onclick=\"out.textContent = 'sent ' + code.value\">Send</button><p id=out></p>")
+        url = self.serve("outer.html", "<!doctype html><title>Outer</title><h1>Outer</h1><iframe src=inner.html "
+                                       "title=Verify style=\"width:400px;height:200px\"></iframe>")
+        other = url.replace("localhost", "127.0.0.1").replace("outer.html", "inner.html")
+        self.write("both.html", f"<!doctype html><title>Both</title><iframe src={other} title=Elsewhere></iframe>")
+        self.text("navigate", url=url)
+        self.assertTrue(self.until(lambda: "Send" in self.text("snapshot")))
+        outline = self.text("snapshot")
+        self.assertRegex(outline, r'- Iframe "Verify" \[e\d+\]\n  .*\n?.*textbox "Code" \[e\d+\]')
+        code, send = self.ref(outline, 'textbox "Code'), self.ref(outline, 'button "Send')
+        said = self.text("type", ref=code, text="4411", expect=[{"ref": code, "js": "el.value === '' && document.title === 'Inner'"}])
+        self.assertIn('Typed 4 characters into textbox "Code"', said)
+        self.text("click", ref=send, expect=[{"ref": code, "js": "el.value === '4411'"}])
+        frame = "document.querySelector('iframe').contentDocument"
+        self.assertTrue(self.until(lambda: self.js(f"{frame}.getElementById('out').textContent") == "sent 4411"))
+        got = self.call("click", ref=send, expect=[{"ref": code, "js": "el.value === ''"}])   # checked in its frame
+        self.assertTrue(got.get("isError"))
+        self.text("navigate", url=url.replace("outer.html", "both.html"))     # another site's frame: no elements,
+        self.assertIn('- Iframe "Elsewhere"', self.text("snapshot"))         # and no error
+
+
 @unittest.skipUnless(browser.available(), "no Chrome here")
 class WatchedTest(ChromeBase):
     """While the user watches, each action is shown coming (`next`) PACE seconds before it is done, and Esc stops it:

@@ -26,6 +26,7 @@ After you change something through another tool, open or reload its page in the 
 - Passkeys, Touch ID and security keys can't be used in this browser: a page asking for one just waits. Choose its other way ("Other options", "Try another way": a push to the user's phone, a code), or tell the user to.
 - A download's end is told you as a message from the Browser, yours or the user's: where it was saved once it finished, or that it was canceled or failed. The user sees every download in the browser's bar.
 - To keep a page as a file, `save` it (html: one file with its styles and images), not a script copying its HTML out.
+- Some sites sign the user out, or block them, when many inner pages are opened by address in quick succession (Microsoft CMT does): there, go through the site's own links, or space the visits out, and read several items' data from one page where it can.
 
 ## Assume the user is using the page while you think
 

@@ -2530,6 +2530,12 @@ class ReadingTest(ChromeBase):
         self.text("navigate", url=self.write("reading.html", READING))
         self.outline = self.text("snapshot")
 
+    def test_the_instructions_say_how_to_read_a_site(self):
+        said = browser.instructions()
+        for line in ("`network` (type \"data\") lists those requests", "`args={\"id\": 755}`", "one call with `seconds`",
+                     "`save` it", "go through the site's own links, or space the visits out"):
+            self.assertIn(line, said)
+
     def test_args_reach_the_script_as_they_were_given(self):
         given = {"s": "it's \"quoted\" \\ back\nslash </script>", "n": 1.5, "yes": True, "none": None,
                  "list": [1, "x", {"k": [2]}], "o": {" ": "line separator"}, "u": "naïve ☃"}

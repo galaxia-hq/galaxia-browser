@@ -134,6 +134,7 @@ NETWORK_BUFFER = 10 << 20   # bytes of a tab's latest responses Chrome keeps, fo
 NETWORK_RESPONSE = 2 << 20  # ... of one response at most: a larger one's body not kept
 NET_KEEP = 500              # the requests a tab's log keeps (`network`), in the Browser's memory only: the oldest let go
 NET_LIST = 30               # the requests `network` lists unless given `limit`
+DATA_SHOWN = 3              # the data requests a snapshot names, the page's latest (`_fed_by`)
 MAX_SENT = 2_000            # the most characters of a request's body (sent) shown
 WATCH_EVERY = 0.5           # seconds between looks at what each watch waits for (`Browsers._watching`)
 WATCH_DEFAULT = 30.0        # minutes a watch lasts, unless it says
@@ -1152,7 +1153,8 @@ class Tab:
         self.net_at = 0.0           # when one last began or ended
         # its pages' requests, for `network`: the latest NET_KEEP, oldest first -- in this process's memory only, gone
         # with the tab -- each {n (its ref's: r<n>), id, at, method, url, type, page, headers, sent; then status, mime,
-        # rheaders, done, size, failed}; by Chrome's id (`log_by`: a redirect's, the latest of the id's)
+        # rheaders, done, size, failed; `doc`, the tab's main-frame loads begun by then: `starts`}; by Chrome's id
+        # (`log_by`: a redirect's, the latest of the id's)
         self.log: "collections.deque" = collections.deque()
         self.log_by: Dict[str, dict] = {}
         self.net_n = 0
@@ -1217,6 +1219,7 @@ class Tab:
                      "url": url[:100] + "…" if url.startswith("data:") and len(url) > 100 else url[:8000],
                      "type": str(params.get("type") or "Other"), "page": str(params.get("documentURL") or ""),
                      "headers": dict(req.get("headers") or {}), "sent": str(req.get("postData") or "")[:65536],
+                     "doc": self.starts,
                      "unsent": bool(req.get("hasPostData")) and not req.get("postData")}
                 if len(self.log) >= NET_KEEP:
                     old = self.log.popleft()
@@ -4270,9 +4273,9 @@ def instructions() -> str:
         "Calendar, GitHub, Slack, Notion, Figma, Jira, ...), or its command-line tool or API if one is set up for you "
         "(gh, gcloud, ...). To edit a Google Doc, for example, use a Google Docs or Drive tool, not the document's page.\n"
         "2. To read a page: `snapshot`, or `evaluate` to pull out what you need in one go, not screenshots and "
-        "scrolling. A page that draws its data with scripts reads it from its site: `network` (type \"data\") lists "
-        "those requests, and `request` reads one's response -- or fetch() the same address for other items, in "
-        "`evaluate`.\n"
+        "scrolling. A page that draws its data with scripts reads it from its site: the snapshot's `data:` line names "
+        "those requests (`network` lists them all), and `network(request=...)` reads one's response while its page is "
+        "shown -- fetch() the same address for other items, in `evaluate`, instead of opening each item's page.\n"
         "3. Clicking and typing in the page, only for what neither of these can do.\n\n"
         "If a dedicated tool could do the task but you don't have it, or it isn't connected or authorized, then before "
         "doing anything for it in the page -- even opening it, even for a small task -- stop and ask. Tell the user "
@@ -4755,6 +4758,30 @@ def _absolute_css(css: str, base: str) -> str:
         u = m.group(2).strip()
         return m.group(0) if re.match(r"(data:|#|[a-z][\w+.-]*:)", u, re.I) else f'url("{urllib.parse.urljoin(base, u)}")'
     return re.sub(r"""url\(\s*(['"]?)([^'")]+)\1\s*\)""", one, css)
+
+
+def _fed_by(tab: Tab) -> str:
+    """Where the page shown read its data from -- its own fetch/XHR requests answered with JSON (`Tab.log`), the
+    latest DATA_SHOWN addresses -- for a snapshot's first lines: the API a page that draws itself reads, seen without
+    looking for it (`network` reads one's response)."""
+    here = tab.url.split("#")[0]
+    with tab.net_lock:
+        mine = [e for e in tab.log if str(e.get("page") or "").split("#")[0] == here and _net_kind(e) in ("fetch", "xhr")
+                and "json" in str(e.get("mime") or "") and 200 <= (e.get("status") or 0) < 300]
+    picked: List[dict] = []
+    for e in reversed(mine):
+        if all(x["url"].split("?")[0] != e["url"].split("?")[0] for x in picked):
+            picked.append(e)
+    if not picked:
+        return ""
+    shown = []
+    for e in reversed(picked[:DATA_SHOWN]):
+        url = _hide_url(e["url"])
+        url = url[len(_origin(url)):] if _origin(url) and _origin(url) == _origin(here) else url
+        shown.append(f"{e['method']} {url if len(url) <= 150 else url[:149] + '…'} [r{e['n']}]")
+    more = len(picked) - DATA_SHOWN
+    return ("data: its scripts read " + "; ".join(shown) + (f"; {more} more" if more > 0 else "") +
+            " -- network(request=<ref>) reads a response")
 
 
 def _script_seconds(given: Any) -> float:
@@ -6046,6 +6073,9 @@ class Browsers:
             head.append(tabs)
         if pos:
             head.append(f"viewport {pos[2]}×{pos[3]}, scrolled to ({pos[0]}, {pos[1]}) of {pos[4]}×{pos[5]}")
+        fed = _fed_by(tab)
+        if fed:
+            head.append(fed)
         return head
 
     def _tabs_line(self, b: Browser) -> str:
@@ -6720,6 +6750,11 @@ class Browsers:
         try:
             got = self.chrome.cdp().call("Network.getResponseBody", {"requestId": e["id"]}, tab.session)
         except CdpError:
+            if e.get("doc") != tab.starts:               # Chrome lets go of a page's responses as its tab leaves it
+                return None, (f"gone: the tab has opened or reloaded a page since, and Chrome keeps a page's responses "
+                              f"only while it is shown (this one's: {_hide_url(e.get('page') or '') or 'unknown'}). "
+                              "fetch() its address in a script (evaluate, with `args`) to read it -- or open that "
+                              "page again.")
             return None, (f"gone: Chrome keeps only the latest {NETWORK_BUFFER >> 20} MB of a tab's responses, and none "
                           f"over {NETWORK_RESPONSE >> 20} MB. Reload the page, or fetch it again in a script "
                           "(evaluate), to read it.")

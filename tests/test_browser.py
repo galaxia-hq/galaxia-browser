@@ -2532,7 +2532,7 @@ class ReadingTest(ChromeBase):
 
     def test_the_instructions_say_how_to_read_a_site(self):
         said = browser.instructions()
-        for line in ("`network` (type \"data\") lists those requests", "`args={\"id\": 755}`", "one call with `seconds`",
+        for line in ("the snapshot's `data:` line names those requests", "`args={\"id\": 755}`", "one call with `seconds`",
                      "`save` it", "go through the site's own links, or space the visits out"):
             self.assertIn(line, said)
 
@@ -2724,6 +2724,15 @@ class NetworkTest(ChromeBase):
         self.assertEqual((body["tokens"], body["author"], body["access_token"]), (5, "Ada", "(hidden)"))
         self.assertIn("No request r999", self.call("network", request="r999")["content"][0]["text"])
 
+    def test_a_snapshot_names_the_requests_its_page_read_its_data_from(self):
+        ref = self.ref_of(self.text("network", url="items.json"), "items.json")
+        outline = self.text("snapshot")
+        self.assertIn(f"data: its scripts read GET /api/items.json?token=(hidden)&page=1 [{ref}] -- network(request=",
+                      outline.splitlines()[2])
+        self.assertNotIn("app.js", outline)                                  # its scripts aren't data
+        self.text("navigate", url=self.site + "/two.html")
+        self.assertNotIn("data:", self.text("snapshot"))                    # another page: none of its own
+
     def test_filters(self):
         self.js("fetch('/missing.json'); fetch('/api/n?x=1'); 0")
         self.assertTrue(self.until(lambda: "/missing.json" in self.text("network", failed=True)))
@@ -2753,7 +2762,11 @@ class NetworkTest(ChromeBase):
         self.assertNotIn("123456", sent)
 
     def test_kept_across_pages_and_only_the_latest(self):
+        items = self.ref_of(self.text("network", url="items.json"), "items.json")
         self.text("navigate", url=self.site + "/two.html")
+        gone = self.text("network", request=items)                          # its page left: Chrome let go of it
+        self.assertIn(f"gone: the tab has opened or reloaded a page since, and Chrome keeps a page's responses only "
+                      f"while it is shown (this one's: {self.site}/shell.html). fetch() its address", gone)
         listed = self.text("network")
         self.assertIn("By " + self.site + "/shell.html:", listed)
         self.assertIn("By " + self.site + "/two.html:", listed)

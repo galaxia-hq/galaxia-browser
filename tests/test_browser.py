@@ -2513,6 +2513,47 @@ class WatchedTest(ChromeBase):
         self.assertLess(time.time() - start, browser.PACE + browser.TYPE_SHOWN + 1.5)
 
 
+
+READING = """<!doctype html><title>Reading</title><p id="paper">Paper 755: MarkovSQL</p>
+<script>var args = "the page's own";</script>"""
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class ReadingTest(ChromeBase):
+    """Reading a site with scripts, as an agent's program does: `evaluate`'s values given as `args`, never written into
+    its text."""
+
+    def setUp(self):
+        super().setUp()
+        self.text("navigate", url=self.write("reading.html", READING))
+        self.outline = self.text("snapshot")
+
+    def test_args_reach_the_script_as_they_were_given(self):
+        given = {"s": "it's \"quoted\" \\ back\nslash </script>", "n": 1.5, "yes": True, "none": None,
+                 "list": [1, "x", {"k": [2]}], "o": {" ": "line separator"}, "u": "naïve ☃"}
+        self.assertEqual(json.loads(self.text("evaluate", expression="JSON.stringify(args)", args=given)), given)
+        rx = {"re": r"^Paper (\d+):\s(\w+)$"}                             # a regex, its backslashes single
+        self.assertEqual(self.text("evaluate", expression="new RegExp(args.re).exec(paper.textContent)[2]", args=rx),
+                         "MarkovSQL")
+        self.assertEqual(self.text("evaluate", expression=r"/^Paper \d+/.test(paper.textContent) && args.n",
+                                   args={"n": 7}), "7")
+
+    def test_args_with_await_and_let_and_an_element(self):
+        self.assertEqual(self.text("evaluate", expression="await new Promise((r) => setTimeout(() => r(args.n * 2), 10))",
+                                   args={"n": 21}), "42")
+        for n in (1, 2):                                                    # `let` in it: its own, again and again
+            self.assertEqual(self.text("evaluate", expression="let x = args.n; x + 1", args={"n": n}), str(n + 1))
+        paper = self.ref(self.outline, 'paragraph')
+        self.assertEqual(self.text("evaluate", expression="el.id + ' ' + args.what", ref=paper, args={"what": "found"}),
+                         "paper found")
+
+    def test_nothing_of_args_is_left_in_the_page(self):
+        self.text("evaluate", expression="args.n", args={"n": 1})
+        self.assertEqual(self.js("args"), "the page's own")                 # the page's own, untouched
+        self.assertEqual(self.text("evaluate", expression="args"), "the page's own")   # and none given: the page's
+        self.text("evaluate", expression="let kept = 5")                    # without args, as the console: kept
+        self.assertEqual(self.text("evaluate", expression="kept"), "5")
+
 class UsersChromeTest(Home):
     """"mine" against a stand-in for the user's Chrome -- one with its debugging on (headless here, a profile of its
     own): reached over a WebSocket, the Browser's tab hidden in it, closed when the platform stops, the Chrome left

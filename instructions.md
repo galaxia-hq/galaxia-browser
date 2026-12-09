@@ -52,6 +52,8 @@ Never pause with sleep() or loop over snapshots to see whether something has hap
 
 ## Calling from a program
 
+Pass a script its values as `args` (`args={"id": 755}`, read as `args.id`), not written into its text; write it as a raw string, r"""...""".
+
 In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a function: its required arguments by position, in this order, the rest by name (and `instance=`, where you may use several Browsers) -- no need for help():
 - snapshot(ref=)
 - click(ref, expect, double=, button=, modifiers=, wait=)
@@ -67,7 +69,7 @@ In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a fun
 - tabs(action=, index=, url=, expect=, wait=)
 - screenshot(ref=, full=)
 - console(clear=)
-- evaluate(expression, says, expect, ref=, wait=)
+- evaluate(expression, says, expect, ref=, args=, wait=)
 - wait(until=, text=, loaded=, idle=, seconds=, says=)
 - watch(until=, says=, minutes=, tab=, cancel=)
 - dialog(accept, text=)

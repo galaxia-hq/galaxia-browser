@@ -4290,6 +4290,8 @@ def instructions() -> str:
         "them what to do and end your turn. You are woken by a message from the Browser the moment the page shows "
         "it -- they need not tell you -- or told it ended unmet. Never poll or wait in a program for the user.\n\n"
         "## Calling from a program\n\n"
+        "Pass a script its values as `args` (`args={\"id\": 755}`, read as `args.id`), not written into its text; "
+        "write it as a raw string, r\"\"\"...\"\"\".\n\n"
         "In a galaxia_exec program, `b = galaxia.app(\"browser\")` gives each tool as a function: its required "
         "arguments by position, in this order, the rest by name (and `instance=`, where you may use several "
         "Browsers) -- no need for help():\n" + _calls()).strip()
@@ -4518,7 +4520,9 @@ TOOLS = [
     _tool("console", "The page's console: its messages, errors and failed loads, latest last; `clear`: then forgotten.",
           {"clear": {"type": "boolean"}}),
     _acting("evaluate", "Run a JavaScript expression in the page (awaited), its value as JSON; with `ref`, the element "
-          "is `el`.", {"expression": {"type": "string"}, "ref": REF, "says": SAYS}, ["expression", "says"]),
+          "is `el`.", {"expression": {"type": "string"}, "ref": REF, "says": SAYS,
+                       "args": {"type": "object", "description": "values the script reads as `args` (args.id, ...), "
+                                "instead of writing them into its text"}}, ["expression", "says"]),
     _tool("wait", "Wait until the page is as you need it, instead of a pause or a loop of snapshots: until every check "
           "in `until` is true, `text` shows, it has `loaded`, or it is `idle` -- all you give, at once. It looks again "
           f"every {WAIT_EVERY:g} s, returns as soon as they hold, and fails after `seconds` ({WAIT_DEFAULT:g} by default, "
@@ -6331,7 +6335,7 @@ class Browsers:
         before = self._quiet(cdp, b, tab)                # whether it changes the page's elements (`_told_changes`)
         b.mutated = False
         try:
-            got = self._script(cdp, tab, expression, obj if args.get("ref") else None)
+            got = self._script(cdp, tab, expression, obj if args.get("ref") else None, args.get("args"))
         except Unanswered:
             raise BrowserError(f"Not done: the script did not finish in {CALL_WAIT:g} s. To wait for the page, don't wait "
                                "in a script: give the action before `wait`, or call `wait`, with what the page will show "
@@ -6347,13 +6351,18 @@ class Browsers:
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
         return _result(text if len(text) <= MAX_EVAL else text[:MAX_EVAL] + f"… ({len(text)} characters)")
 
-    def _script(self, cdp: Cdp, tab: Tab, expression: str, obj: Optional[str]) -> dict:
-        """`evaluate`'s script run: on its element (`obj`, as `el`), or as the console runs it."""
+    def _script(self, cdp: Cdp, tab: Tab, expression: str, obj: Optional[str], given: Any = None) -> dict:
+        """`evaluate`'s script run: on its element (`obj`, as `el`), or as the console runs it -- with `given` (its
+        `args`), where it has them, as `args`: a value of its own, never its text's, and nothing of it left in the
+        page after (a page's own `args` untouched)."""
         if obj:
             got = cdp.call("Runtime.callFunctionOn", {"objectId": obj, "returnByValue": True, "awaitPromise": True,
-                                                      "functionDeclaration": "async function () { const el = this; "
+                                                      "arguments": [{"value": given}],
+                                                      "functionDeclaration": "async function (args) { const el = this; "
                                                       f"return await eval({json.dumps(expression)}); }}"}, tab.session)
         else:                                            # as the console runs it: `await`, `let` again; a promise awaited
+            if given is not None:                        # in a block of its own: `args` its, and gone after it
+                expression = f"{{ const args = {json.dumps(given)};\n{expression}\n}}"
             got = cdp.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "replMode": True,
                                                 "timeout": 15000}, tab.session)
             r = got.get("result") or {}

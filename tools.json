@@ -611,6 +611,10 @@
      "type": "string",
      "description": "What the script does, in a few words for the user, who sees them as it runs, beginning with a verb in -ing: 'reading the result links', 'clearing the cart'"
     },
+    "args": {
+     "type": "object",
+     "description": "values the script reads as `args` (args.id, ...), instead of writing them into its text"
+    },
     "expect": {
      "type": "array",
      "minItems": 1,

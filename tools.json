@@ -595,6 +595,60 @@
   "handled_by": "backend"
  },
  {
+  "name": "network",
+  "description": "The requests the tab's pages made, newest last, each with a ref (r41) -- e.g. the API a page reads its data from; `request`: one's headers and response body. Secrets in them are hidden.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "description": "only those whose address holds this"
+    },
+    "type": {
+     "type": "string",
+     "enum": [
+      "data",
+      "document",
+      "fetch",
+      "xhr",
+      "script",
+      "stylesheet",
+      "image",
+      "font",
+      "media",
+      "other"
+     ],
+     "description": "only these: data is fetch, xhr and eventsource"
+    },
+    "failed": {
+     "type": "boolean",
+     "description": "only those that failed or got 4xx/5xx"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "the most listed, 30 by default"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "a tab's number, if not the one shown"
+    },
+    "request": {
+     "type": "string",
+     "description": "a ref: that request in full"
+    },
+    "body": {
+     "type": "boolean",
+     "description": "with `request`: its response body alone"
+    },
+    "whole": {
+     "type": "boolean",
+     "description": "its body uncut (else cut at 20,000): in a program only"
+    }
+   }
+  },
+  "handled_by": "backend"
+ },
+ {
   "name": "evaluate",
   "description": "Run a JavaScript expression in the page (awaited), its value as JSON; with `ref`, the element is `el`.",
   "input_schema": {

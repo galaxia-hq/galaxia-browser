@@ -130,7 +130,11 @@ WAIT_DEFAULT = 30.0         # the most seconds a wait waits, unless it says
 WAIT_MOST = 280.0           # ... and at most: Galaxia waits 300 s for an app's tool call (its backends' CALL_WAIT)
 QUIET = 0.5                 # seconds with no request of the page's running before it is idle
 LONG_REQUEST = 10.0         # seconds a request runs before it is taken for a long-lived one (a long poll): not waited on
-NETWORK_BUFFER = 1 << 16    # bytes Chrome keeps of the responses it tells of (never read here: kept small)
+NETWORK_BUFFER = 10 << 20   # bytes of a tab's latest responses Chrome keeps, for `network` to read their bodies
+NETWORK_RESPONSE = 2 << 20  # ... of one response at most: a larger one's body not kept
+NET_KEEP = 500              # the requests a tab's log keeps (`network`), in the Browser's memory only: the oldest let go
+NET_LIST = 30               # the requests `network` lists unless given `limit`
+MAX_SENT = 2_000            # the most characters of a request's body (sent) shown
 WATCH_EVERY = 0.5           # seconds between looks at what each watch waits for (`Browsers._watching`)
 WATCH_DEFAULT = 30.0        # minutes a watch lasts, unless it says
 WATCH_MOST = 240.0          # ... and at most: its Browser's Chrome kept running meanwhile
@@ -1144,6 +1148,13 @@ class Tab:
         self.loads = 0              # main-frame loads finished
         self.requests: Dict[str, Tuple[float, str]] = {}   # its page's requests running: id -> (since, url) (`idle`)
         self.net_at = 0.0           # when one last began or ended
+        # its pages' requests, for `network`: the latest NET_KEEP, oldest first -- in this process's memory only, gone
+        # with the tab -- each {n (its ref's: r<n>), id, at, method, url, type, page, headers, sent; then status, mime,
+        # rheaders, done, size, failed}; by Chrome's id (`log_by`: a redirect's, the latest of the id's)
+        self.log: "collections.deque" = collections.deque()
+        self.log_by: Dict[str, dict] = {}
+        self.net_n = 0
+        self.net_lock = threading.Lock()
         self.console: "collections.deque" = collections.deque(maxlen=CONSOLE_KEEP)
         self.dialog: Optional[dict] = None
         self.cast: Optional[Tuple[int, int]] = None   # the screencast's size, while it runs
@@ -1169,8 +1180,9 @@ class Tab:
 
     def network(self, method: str, params: dict) -> None:
         """A request of its page's begun or ended (the Network domain's events): kept while it runs -- but a WebSocket's
-        or an EventSource's, which never end -- for `idle`."""
+        or an EventSource's, which never end -- for `idle`; and in its log (`logged`), for `network`."""
         rid = str(params.get("requestId") or "")
+        self.logged(method, params, rid)
         if method == "Network.requestWillBeSent":
             if params.get("type") in ("WebSocket", "EventSource"):
                 return
@@ -1184,6 +1196,43 @@ class Tab:
         else:
             return
         self.net_at = time.time()
+
+    def logged(self, method: str, params: dict, rid: str) -> None:
+        """Its log (`log`) told of a request's event: one begun (a redirect: the one it ends, and one begun), its
+        response, its end."""
+        now = time.time()
+        with self.net_lock:
+            e = self.log_by.get(rid)
+            if method == "Network.requestWillBeSent":
+                moved = params.get("redirectResponse")
+                if e is not None and moved:
+                    e.update(status=moved.get("status"), mime=moved.get("mimeType") or "", done=now, moved=True,
+                             rheaders=dict(moved.get("headers") or {}))
+                req = params.get("request") or {}
+                url = str(req.get("url") or "")
+                self.net_n += 1
+                e = {"n": self.net_n, "id": rid, "at": now, "method": str(req.get("method") or "GET"),
+                     "url": url[:100] + "…" if url.startswith("data:") and len(url) > 100 else url[:8000],
+                     "type": str(params.get("type") or "Other"), "page": str(params.get("documentURL") or ""),
+                     "headers": dict(req.get("headers") or {}), "sent": str(req.get("postData") or "")[:65536],
+                     "unsent": bool(req.get("hasPostData")) and not req.get("postData")}
+                if len(self.log) >= NET_KEEP:
+                    old = self.log.popleft()
+                    if self.log_by.get(old["id"]) is old:
+                        del self.log_by[old["id"]]
+                self.log.append(e)
+                self.log_by[rid] = e
+            elif e is None:
+                return
+            elif method == "Network.responseReceived":
+                r = params.get("response") or {}
+                e.update(status=r.get("status"), mime=r.get("mimeType") or "", rheaders=dict(r.get("headers") or {}))
+                if params.get("type"):
+                    e["type"] = str(params["type"])
+            elif method == "Network.loadingFinished":
+                e.update(done=now, size=params.get("encodedDataLength"))
+            elif method == "Network.loadingFailed":
+                e.update(done=now, failed="canceled" if params.get("canceled") else str(params.get("errorText") or "failed"))
 
     def running(self, now: float) -> List[str]:
         """The addresses of its page's requests running now, but those running LONG_REQUEST seconds or more."""
@@ -1430,7 +1479,7 @@ class Browser:
             ("Page.addScriptToEvaluateOnNewDocument", {"source": UI_JS, "worldName": UI_WORLD, "runImmediately": True}))
         scheme = self.browsers.scheme
         themed = ((SCHEME_CALL, scheme_params(scheme)),) if scheme else ()   # the platform's theme: `set_scheme`
-        network = ("Network.enable", {"maxTotalBufferSize": NETWORK_BUFFER, "maxResourceBufferSize": NETWORK_BUFFER})
+        network = ("Network.enable", {"maxTotalBufferSize": NETWORK_BUFFER, "maxResourceBufferSize": NETWORK_RESPONSE})
         for method, params in (*hints, ("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("DOM.enable", {}),
                                network, ("Overlay.enable", {}),
                                ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
@@ -3348,7 +3397,7 @@ def _site(url: str) -> str:
 
 
 #: The tools that only look at the page: shown as they look ("Looking at the page"), with no pause.
-READS = frozenset({"snapshot", "screenshot", "console"})
+READS = frozenset({"snapshot", "screenshot", "console", "network"})
 #: The tools whose result tells what they changed on the page (`Browsers._told_changes`).
 REPORTS = frozenset({"click", "type", "press", "select", "hover", "scroll", "navigate", "back", "forward", "reload", "tabs",
                      "evaluate", "upload", "dialog", "wait"})
@@ -3502,6 +3551,8 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
         return (f"Looking at {it}" if it else "Looking at the page"), "", ""
     if name == "console":
         return "Reading the page's console", "", ""
+    if name == "network":
+        return "Reading the page's requests", "", ""
     return "", "", ""
 
 
@@ -4193,7 +4244,9 @@ def instructions() -> str:
         "Calendar, GitHub, Slack, Notion, Figma, Jira, ...), or its command-line tool or API if one is set up for you "
         "(gh, gcloud, ...). To edit a Google Doc, for example, use a Google Docs or Drive tool, not the document's page.\n"
         "2. To read a page: `snapshot`, or `evaluate` to pull out what you need in one go, not screenshots and "
-        "scrolling.\n"
+        "scrolling. A page that draws its data with scripts reads it from its site: `network` (type \"data\") lists "
+        "those requests, and `request` reads one's response -- or fetch() the same address for other items, in "
+        "`evaluate`.\n"
         "3. Clicking and typing in the page, only for what neither of these can do.\n\n"
         "If a dedicated tool could do the task but you don't have it, or it isn't connected or authorized, then before "
         "doing anything for it in the page -- even opening it, even for a small task -- stop and ask. Tell the user "
@@ -4294,7 +4347,8 @@ def instructions() -> str:
         "Pass a script its values as `args` (`args={\"id\": 755}`, read as `args.id`), not written into its text; "
         "write it as a raw string, r\"\"\"...\"\"\". A script that reads much -- fetching every item's data -- is "
         "one call with `seconds` (it counts against the program's time), not batches; `whole: true` returns a long "
-        "value (a page's HTML) uncut, for the program to keep, not print.\n\n"
+        "value (a page's HTML) uncut, for the program to keep, not print. `network(request=\"r41\", body=True)` is "
+        "that response's body alone, parsed when it is JSON.\n\n"
         "In a galaxia_exec program, `b = galaxia.app(\"browser\")` gives each tool as a function: its required "
         "arguments by position, in this order, the rest by name (and `instance=`, where you may use several "
         "Browsers) -- no need for help():\n" + _calls()).strip()
@@ -4480,6 +4534,124 @@ def _waiting_for(spec: dict) -> str:
     return " and ".join(out)
 
 
+#: What `network` lists by its `type`: Chrome's resource types, lowercased -- `data`, a page's own data requests.
+NET_TYPES = ["data", "document", "fetch", "xhr", "script", "stylesheet", "image", "font", "media", "other"]
+NET_NAMED = {"document", "fetch", "xhr", "script", "stylesheet", "image", "font", "media", "eventsource"}
+HIDDEN = "(hidden)"
+#: A name (a JSON key, a form field's, a query parameter's) whose value `network` hides: a secret's, as sites name
+#: them -- access_token, client_secret, password, api_key, sessionid, csrf_token ... (camelCase as snake_case) -- but
+#: not words a site's data uses too (tokens, key, author, session as a term's).
+SECRET_NAME = re.compile(r"^(?:.*_)?(?:token|secret|password|passwd|pwd|pass|passcode|passphrase|api_?key|apikey|"
+                         r"private_?key|secret_?key|access_?key|session_?id|sessid|sid|csrf(?:_?token)?|"
+                         r"xsrf(?:_?token)?|credentials?|otp|cookie|jwt|bearer|signature)$")
+#: ... and in an address, also these: an OAuth code, a signed address's parts.
+SECRET_QUERY = re.compile(r"^(?:code|key|sig|auth|session|ticket|nonce|state)$")
+#: The headers the Browser's Chrome sends with every request, the same each time: `request` leaves them out.
+SAME_HEADER = re.compile(r"(?i)user-agent$|sec-ch-|sec-fetch-|upgrade-insecure-requests$")
+#: A header whose value `network` hides: its cookies, authorization, and any naming a token, key or session.
+SECRET_HEADER = re.compile(r"(?i)auth|cookie|session|token|secret|csrf|xsrf|key|signature|password")
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name)).lower()).strip("_")
+
+
+def _secret(name: str, query: bool = False) -> bool:
+    n = _snake(name)
+    return bool(SECRET_NAME.match(n) or query and SECRET_QUERY.match(n))
+
+
+def _hide_pairs(text: str, query: bool) -> str:
+    """`a=1&b=2` with each secret's value hidden (`_secret`), the rest as written."""
+    out = []
+    for part in text.split("&"):
+        name, eq, _ = part.partition("=")
+        out.append(f"{name}={HIDDEN}" if eq and _secret(urllib.parse.unquote_plus(name), query) else part)
+    return "&".join(out)
+
+
+def _hide_url(url: str) -> str:
+    """An address with the values of its secrets' parameters hidden -- in its query and in a fragment of them (an
+    OAuth answer's #access_token=)."""
+    if url.startswith("data:"):
+        return url
+    base, hashed, fragment = url.partition("#")
+    path, asked, query = base.partition("?")
+    if asked:
+        base = path + "?" + _hide_pairs(query, True)
+    if hashed and "=" in fragment:
+        fragment = _hide_pairs(fragment, True)
+    return base + (hashed + fragment if hashed else "")
+
+
+def _hide_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: HIDDEN if _secret(k) and value[k] not in (None, "", [], {}) else _hide_json(value[k]) for k in value}
+    if isinstance(value, list):
+        return [_hide_json(v) for v in value]
+    return value
+
+
+#: A body that is a form's fields, URL-encoded: a=1&b=2 (a page's text, its own: <p>a=1</p> is not).
+FORM = re.compile(r"[\w.\-\[\]%+]+=[^\s&<>\"']*(?:&[\w.\-\[\]%+]+=[^\s&<>\"']*)*")
+
+
+def _hide_body(text: str, form: bool = False) -> str:
+    """A body (sent or received) with its secrets hidden: JSON's by their keys, a form's by its fields' names."""
+    t = text.strip()
+    if t[:1] in "{[":
+        try:
+            parsed = json.loads(t)
+        except ValueError:
+            pass
+        else:
+            hidden = _hide_json(parsed)
+            return text if hidden == parsed else json.dumps(hidden, ensure_ascii=False)
+    if form or re.fullmatch(FORM, t):
+        return _hide_pairs(t, False)
+    return text
+
+
+def _sized(n: Any) -> str:
+    if not isinstance(n, (int, float)) or n < 0:
+        return ""
+    return f"{n:.0f} B" if n < 1024 else f"{n / 1024:.1f} kB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
+
+
+def _ago(seconds: float) -> str:
+    s = max(0, int(seconds))
+    return f"{s} s ago" if s < 120 else f"{s // 60} min ago" if s < 7200 else f"{s // 3600} h ago"
+
+
+def _origin(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}" if parts.netloc else ""
+
+
+def _net_kind(e: dict) -> str:
+    t = str(e.get("type") or "other").lower()
+    return t if t in NET_NAMED else "other"
+
+
+def _net_status(e: dict) -> str:
+    if e.get("failed"):
+        return f"failed ({e['failed']})"
+    if e.get("status") is not None:
+        return str(e["status"]) + (" redirect" if e.get("moved") else "")
+    return "pending"
+
+
+def _net_line(e: dict, now: float) -> str:
+    """One request as `network` lists it: r41 GET 200 fetch application/json 3.4 kB /api/... (2 s ago)."""
+    url = _hide_url(e["url"])
+    if _origin(url) and _origin(url) == _origin(e.get("page") or ""):
+        url = url[len(_origin(url)):] or "/"
+    url = url if len(url) <= 200 else url[:199] + "…"
+    bits = [f"r{e['n']}", e["method"], _net_status(e), _net_kind(e), e.get("mime") or "", _sized(e.get("size")), url,
+            f"({_ago(now - e['at'])})"]
+    return " ".join(b for b in bits if b)
+
+
 def _script_seconds(given: Any) -> float:
     """How long `evaluate`'s script is waited for: `seconds`, CALL_WAIT unless given, WAIT_MOST at most."""
     try:
@@ -4530,6 +4702,16 @@ TOOLS = [
           {"ref": REF, "full": {"type": "boolean"}}),
     _tool("console", "The page's console: its messages, errors and failed loads, latest last; `clear`: then forgotten.",
           {"clear": {"type": "boolean"}}),
+    _tool("network", "The requests the tab's pages made, newest last, each with a ref (r41) -- e.g. the API a page "
+          "reads its data from; `request`: one's headers and response body. Secrets in them are hidden.",
+          {"url": {"type": "string", "description": "only those whose address holds this"},
+           "type": {"type": "string", "enum": NET_TYPES, "description": "only these: data is fetch, xhr and eventsource"},
+           "failed": {"type": "boolean", "description": "only those that failed or got 4xx/5xx"},
+           "limit": {"type": "integer", "description": f"the most listed, {NET_LIST} by default"},
+           "tab": {"type": "integer", "description": "a tab's number, if not the one shown"},
+           "request": {"type": "string", "description": "a ref: that request in full"},
+           "body": {"type": "boolean", "description": "with `request`: its response body alone"},
+           "whole": {"type": "boolean", "description": f"its body uncut (else cut at {MAX_EVAL:,}): in a program only"}}),
     _acting("evaluate", "Run a JavaScript expression in the page (awaited), its value as JSON; with `ref`, the element "
           "is `el`.", {"expression": {"type": "string"}, "ref": REF, "says": SAYS,
                        "args": {"type": "object", "description": "values the script reads as `args` (args.id, ...), "
@@ -5083,7 +5265,7 @@ class Browsers:
             b.live(loaded=True)
             self.chrome.touch()
             tab = b.tab()
-            if tab.dialog and name not in ("dialog", "tabs", "console"):
+            if tab.dialog and name not in ("dialog", "tabs", "console", "network"):
                 d = tab.dialog
                 return _result(f"The page shows {_a(d.get('type')).lower()} dialog: {json.dumps(d.get('message', ''))}"
                                   f"{' (default answer ' + json.dumps(d['default']) + ')' if d.get('default') else ''}. "
@@ -6336,6 +6518,109 @@ class Browsers:
         if args.get("clear"):
             tab.console.clear()
         return _result("\n".join(lines[-100:]) if lines else "(the console is empty)")
+
+    def _t_network(self, b: Browser, args: dict) -> dict:
+        """The tab's pages' requests (its log: `Tab.logged`), filtered, newest last; or one (`request`) in full: what
+        it sent, its response, its body (Chrome's, while it keeps it) -- every secret in them hidden (`_hide_*`), as
+        whatever is returned reaches the log."""
+        tab = b.tab(int(args["tab"]) - 1) if args.get("tab") is not None else b.tab()
+        n = b.tabs.index(tab) + 1 if tab in b.tabs else 0
+        if args.get("request"):
+            return self._request(b, tab, args)
+        with tab.net_lock:
+            entries = list(tab.log)
+        has = str(args.get("url") or "").lower()
+        kind = str(args.get("type") or "").lower()
+        if kind and kind not in NET_TYPES:
+            raise BrowserError(f"Not listed: `type` is one of {', '.join(NET_TYPES)}, not {kind!r}.")
+        picked = [e for e in entries
+                  if (not has or has in e["url"].lower())
+                  and (not kind or (_net_kind(e) in ("fetch", "xhr", "eventsource") if kind == "data" else _net_kind(e) == kind))
+                  and (not args.get("failed") or e.get("failed") or (e.get("status") or 0) >= 400)]
+        try:
+            limit = max(1, min(int(args.get("limit") or NET_LIST), NET_KEEP))
+        except (TypeError, ValueError):
+            limit = NET_LIST
+        how = ", ".join(w for w in (f"address holding {has!r}" if has else "", f"type {kind}" if kind else "",
+                                    "failed" if args.get("failed") else "") if w)
+        if not picked:
+            return _result(f"No request{' with ' + how if how else ''} in tab {n}'s log, of {len(entries)} kept (the "
+                           f"latest {NET_KEEP} its pages made since the Browser opened it). Its page's requests before "
+                           "then aren't known: reload it to see them.")
+        shown, now = picked[-limit:], time.time()
+        lines = [f"{len(picked)} request{'s' if len(picked) != 1 else ''}{' with ' + how if how else ''} in tab {n}'s "
+                 f"log" + (f", the latest {len(shown)}" if len(shown) < len(picked) else "") +
+                 ", newest last; `request` with a ref for its headers and body:"]
+        page = None
+        for e in shown:
+            if e.get("page") != page:
+                page = e.get("page")
+                lines.append(f"By {_hide_url(page) if page else 'the browser'}:")
+            lines.append(_net_line(e, now))
+        return _result("\n".join(lines))
+
+    def _request(self, b: Browser, tab: Tab, args: dict) -> dict:
+        ref = str(args.get("request") or "").strip()
+        m = re.fullmatch(r"r?(\d+)", ref)
+        with tab.net_lock:
+            e = next((x for x in tab.log if m and x["n"] == int(m.group(1))), None)
+            e = dict(e) if e else None
+        if e is None:
+            raise BrowserError(f"No request {ref} in this tab's log: take its refs from `network` (in the same tab); "
+                               f"it keeps the latest {NET_KEEP}.")
+        body, why = self._body(tab, e)
+        limit = MAX_WHOLE if args.get("whole") else MAX_EVAL
+        if body is not None and len(body) > limit:
+            if args.get("whole"):
+                raise BrowserError(f"Not returned: its body is {len(body):,} characters, more than {MAX_WHOLE:,}.")
+            body = body[:limit] + f"… ({len(body):,} characters; in a program, `whole: true` returns all of it)"
+        if args.get("body"):
+            if body is None:
+                raise BrowserError(f"r{e['n']}: {why}")
+            return _result(body)
+        lines = [f"r{e['n']} {e['method']} {_hide_url(e['url'])}",
+                 f"By {_hide_url(e.get('page') or '') or 'the browser'}, {_ago(time.time() - e['at'])}; {_net_kind(e)}",
+                 "Status: " + " ".join(x for x in (_net_status(e), e.get("mime") or "", _sized(e.get("size")),
+                                                     f"in {(e['done'] - e['at']) * 1000:.0f} ms" if e.get("done") else "")
+                                         if x)]
+        for title, headers in (("Request headers", e.get("headers")), ("Response headers", e.get("rheaders"))):
+            if headers:
+                lines.append(title + ":")
+                lines += [f"  {k}: {HIDDEN if SECRET_HEADER.search(k) else v}" for k, v in sorted(headers.items())
+                          if not SAME_HEADER.match(k)]
+        if e.get("sent") or e.get("unsent"):
+            sent = e.get("sent") or ""
+            kind = next((v for k, v in (e.get("headers") or {}).items() if k.lower() == "content-type"), "")
+            if not sent or "multipart/" in kind:
+                lines.append("Body sent: (not shown: " + ("a multipart form" if sent else "not given by Chrome") + ")")
+            else:
+                sent = _hide_body(sent, form="urlencoded" in kind)
+                lines.append(f"Body sent: {sent[:MAX_SENT]}" + (f"… ({len(sent):,} characters)" if len(sent) > MAX_SENT else ""))
+        lines.append(f"Response body ({len(body):,} characters):\n{body}" if body is not None else f"Response body: {why}")
+        return _result("\n".join(lines))
+
+    def _body(self, tab: Tab, e: dict) -> Tuple[Optional[str], str]:
+        """A request's response body, its secrets hidden -- or None, and why not."""
+        if e.get("failed"):
+            return None, "none: it failed"
+        if e.get("moved"):
+            return None, "none: it was redirected (the request after it has the body)"
+        if not e.get("done"):
+            return None, "not yet: it is still loading"
+        try:
+            got = self.chrome.cdp().call("Network.getResponseBody", {"requestId": e["id"]}, tab.session)
+        except CdpError:
+            return None, (f"gone: Chrome keeps only the latest {NETWORK_BUFFER >> 20} MB of a tab's responses, and none "
+                          f"over {NETWORK_RESPONSE >> 20} MB. Reload the page, or fetch it again in a script "
+                          "(evaluate), to read it.")
+        text = got.get("body") or ""
+        if got.get("base64Encoded"):
+            raw = base64.b64decode(text)
+            mime = str(e.get("mime") or "")
+            if not (mime.startswith("text/") or "json" in mime or "xml" in mime or "javascript" in mime):
+                return None, f"not shown: {mime or 'binary'}, {_sized(len(raw))}"
+            text = raw.decode("utf-8", "replace")
+        return _hide_body(text), ""
 
     def _t_evaluate(self, b: Browser, args: dict) -> dict:
         expression = str(args.get("expression") or "")

@@ -2606,6 +2606,168 @@ class ReadingTest(ChromeBase):
         self.assertEqual(json.loads(got["content"][0]["text"]), {"n": 1})   # the value alone, as JSON
         self.assertIn('button "Added"', "\n".join(c["text"] for c in got["content"][1:]))
 
+
+SHELL = """<!doctype html><title>Reviews</title><div id="app">Loading…</div>
+<script src="app.js"></script>"""
+SHELL_JS = """fetch('/api/items.json?token=abc123&page=1', {headers: {'Authorization': 'Bearer xyz789', 'X-Api-Key': 'k-555',
+  'Accept': 'application/json'}}).then((r) => r.json()).then((d) => {
+  document.getElementById('app').textContent = d.items.map((i) => i.title).join(', '); });"""
+
+
+class Site(http.server.SimpleHTTPRequestHandler):
+    """The test site's server: its folder's files, and an API -- items as JSON (with a token in it), a login, a large
+    body, one missing."""
+
+    def answer(self, code: int, body: bytes, kind: str = "application/json", **headers) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in headers.items():
+            self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.startswith("/api/items.json"):
+            items = [{"id": 755, "title": "MarkovSQL", "scores": [3, 4]}, {"id": 812, "title": "Joins", "scores": [2]}]
+            return self.answer(200, json.dumps({"items": items, "access_token": "at-secret", "tokens": 5,
+                                                "author": "Ada"}).encode(), Set_Cookie="sess=s3cr3t; Path=/")
+        if self.path.startswith("/api/big.json"):
+            return self.answer(200, json.dumps({"x": "y" * 3_000_000}).encode())
+        if self.path.startswith("/api/n"):
+            return self.answer(200, b'{"ok": true}')
+        return super().do_GET()
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.answer(200, b'{"ok": true}')
+
+    def log_message(self, *args):
+        pass
+
+
+class SecretsTest(unittest.TestCase):
+    """What `network` hides in what it returns: secrets' values, by their names, and not the site's own data."""
+
+    def test_names(self):
+        for name in ("access_token", "accessToken", "client_secret", "password", "api_key", "apiKey", "X-CSRF-Token",
+                     "sessionid", "session_id", "otp", "id_token", "pwd"):
+            self.assertTrue(browser._secret(name), name)
+        for name in ("tokens", "author", "key", "title", "session", "code", "max_tokens", "keyword", "passed"):
+            self.assertFalse(browser._secret(name), name)
+        self.assertTrue(browser._secret("key", query=True))
+        self.assertTrue(browser._secret("code", query=True))
+
+    def test_addresses(self):
+        self.assertEqual(browser._hide_url("https://a.org/x?token=abc&page=2&Signature=zz#access_token=q&s=1"),
+                         "https://a.org/x?token=(hidden)&page=2&Signature=(hidden)#access_token=(hidden)&s=1")
+        self.assertEqual(browser._hide_url("https://a.org/api/Submissions(755)/Reviews"),
+                         "https://a.org/api/Submissions(755)/Reviews")
+        self.assertEqual(browser._hide_url("https://a.org/x?author=Ada&q=a%3Db"), "https://a.org/x?author=Ada&q=a%3Db")
+
+    def test_bodies(self):
+        got = json.loads(browser._hide_body('{"user": {"name": "a", "password": "p"}, "refresh_token": "r", '
+                                            '"tokens": 3, "list": [{"apiKey": "k"}], "secret": null}'))
+        self.assertEqual(got, {"user": {"name": "a", "password": "(hidden)"}, "refresh_token": "(hidden)", "tokens": 3,
+                               "list": [{"apiKey": "(hidden)"}], "secret": None})
+        self.assertEqual(browser._hide_body("user=a&password=hunter2&next=%2F"), "user=a&password=(hidden)&next=%2F")
+        same = '{"items": [1, 2]}'
+        self.assertEqual(browser._hide_body(same), same)                    # nothing hidden: as it came
+        self.assertEqual(browser._hide_body("<p>password=1</p>"), "<p>password=1</p>")   # a page's text: its own
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class NetworkTest(ChromeBase):
+    """`network`, against a real Chrome and a site whose page draws its data with a script: the requests its pages
+    made, found by address, type or failure, and one read in full -- its secrets hidden."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("app.js", SHELL_JS)
+        self.write("shell.html", SHELL)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Site, directory=self.root))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.site = f"http://localhost:{server.server_address[1]}"
+        self.text("navigate", url=self.site + "/shell.html")
+        self.assertTrue(self.until(lambda: self.js("document.getElementById('app').textContent") == "MarkovSQL, Joins", 10))
+
+    def ref_of(self, listed: str, has: str) -> str:
+        return next(x for x in listed.splitlines() if x.startswith("r") and has in x).split()[0]
+
+    def test_a_page_s_data_request_found_and_read(self):
+        listed = self.text("network", type="data")
+        line = next(x for x in listed.splitlines() if "/api/items.json" in x)
+        self.assertRegex(line, r"^r\d+ GET 200 fetch application/json \d+ B /api/items.json\?token=\(hidden\)&page=1 "
+                               r"\(\d+ s ago\)$")
+        self.assertIn("By " + self.site + "/shell.html:", listed)
+        self.assertNotIn("app.js", listed)                                  # a script: not data
+        self.assertNotIn("Bearer", listed)                                  # no headers in the list
+        ref = line.split()[0]
+        full = self.text("network", request=ref)
+        for secret in ("abc123", "xyz789", "k-555", "s3cr3t", "at-secret"):
+            self.assertNotIn(secret, full)
+        self.assertIn("authorization: (hidden)", full.lower())
+        self.assertIn("x-api-key: (hidden)", full.lower())
+        self.assertIn("accept: application/json", full.lower())
+        self.assertIn('"access_token": "(hidden)"', full)
+        body = json.loads(self.text("network", request=ref, body=True))     # the body alone: parses
+        self.assertEqual(body["items"][0], {"id": 755, "title": "MarkovSQL", "scores": [3, 4]})
+        self.assertEqual((body["tokens"], body["author"], body["access_token"]), (5, "Ada", "(hidden)"))
+        self.assertIn("No request r999", self.call("network", request="r999")["content"][0]["text"])
+
+    def test_filters(self):
+        self.js("fetch('/missing.json'); fetch('/api/n?x=1'); 0")
+        self.assertTrue(self.until(lambda: "/missing.json" in self.text("network", failed=True)))
+        failed = self.text("network", failed=True)
+        self.assertIn("404", failed)
+        self.assertNotIn("items.json", failed)
+        self.assertIn("app.js", self.text("network", type="script"))
+        self.assertNotIn("app.js", self.text("network", type="document"))
+        self.assertIn("/shell.html", self.text("network", type="document"))
+        self.assertEqual([x.split()[-4] for x in self.text("network", url="/api/n").splitlines()[2:]], ["/api/n?x=1"])
+        one = self.text("network", limit=1)
+        self.assertIn("the latest 1", one)
+        self.assertEqual(len(one.splitlines()), 3)                           # its header, its page, it
+        none = self.text("network", url="nowhere")
+        self.assertIn("No request with address holding 'nowhere'", none)
+        self.assertIn("`type` is one of", self.call("network", type="css")["content"][0]["text"])
+
+    def test_what_a_page_sent_is_shown_its_secrets_hidden(self):
+        self.js("fetch('/login', {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, "
+                "body: 'user=ada&password=hunter2'}); fetch('/api/n?2', {method: 'POST', headers: {'Content-Type': "
+                "'application/json'}, body: JSON.stringify({user: 'ada', otp: '123456'})}); 0")
+        self.assertTrue(self.until(lambda: "/api/n?2" in self.text("network", url="/api/n?2")))
+        login = self.text("network", request=self.ref_of(self.text("network", url="/login"), "/login"))
+        self.assertIn("Body sent: user=ada&password=(hidden)", login)
+        sent = self.text("network", request=self.ref_of(self.text("network", url="/api/n?2"), "/api/n?2"))
+        self.assertIn('Body sent: {"user": "ada", "otp": "(hidden)"}', sent)
+        self.assertNotIn("123456", sent)
+
+    def test_kept_across_pages_and_only_the_latest(self):
+        self.text("navigate", url=self.site + "/two.html")
+        listed = self.text("network")
+        self.assertIn("By " + self.site + "/shell.html:", listed)
+        self.assertIn("By " + self.site + "/two.html:", listed)
+        self.assertLess(listed.index("/api/items.json"), listed.index("/two.html "))   # newest last
+        with mock.patch.object(browser, "NET_KEEP", 3):
+            self.js("for (let i = 0; i < 5; i++) fetch('/api/n?i=' + i); 0")
+            self.assertTrue(self.until(lambda: "i=4" in self.text("network")))
+            kept = self.text("network")
+        self.assertEqual([x for x in kept.splitlines() if x.startswith("r")][-3:][0].split()[-4], "/api/n?i=2")
+        self.assertNotIn("items.json", kept)
+        self.assertIn("in tab 1's log", kept)
+
+    def test_a_body_chrome_no_longer_keeps_is_said_gone(self):
+        self.js("fetch('/api/big.json'); 0")
+        self.assertTrue(self.until(lambda: " MB " in self.text("network", url="big.json"), 10))   # (its end: its size)
+        ref = self.ref_of(self.text("network", url="big.json"), "big.json")
+        self.assertIn("Response body: gone: Chrome keeps only", self.text("network", request=ref))
+        got = self.call("network", request=ref, body=True)
+        self.assertTrue(got.get("isError"))
+        self.assertIn("Reload the page, or fetch it again", got["content"][0]["text"])
+
 class UsersChromeTest(Home):
     """"mine" against a stand-in for the user's Chrome -- one with its debugging on (headless here, a profile of its
     own): reached over a WebSocket, the Browser's tab hidden in it, closed when the platform stops, the Chrome left

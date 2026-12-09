@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import queue
+import re
 import secrets
 import socket
 import subprocess
@@ -2767,6 +2768,97 @@ class NetworkTest(ChromeBase):
         got = self.call("network", request=ref, body=True)
         self.assertTrue(got.get("isError"))
         self.assertIn("Reload the page, or fetch it again", got["content"][0]["text"])
+
+
+DOT = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==")
+SAVED = """<!doctype html><html><head><title>Paper 755: reviews</title>
+<link rel="stylesheet" href="style.css"><link rel="stylesheet" href="{other}/other.css">
+<style id="css-in-js"></style></head>
+<body><h1 onclick="alert(1)">Reviews</h1><img id="own" src="dot.png"><img id="theirs" src="{other}/dot.png">
+<input id="who"><input id="pw" type="password"><input id="ok" type="checkbox">
+<select id="score"><option>1</option><option>2</option><option>3</option></select>
+<a href="javascript:void(0)">nothing</a><a href="two.html">next</a>
+<script>document.getElementById('css-in-js').sheet.insertRule('.made { color: rgb(1, 2, 3); }');</script></body></html>"""
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class SaveTest(ChromeBase):
+    """`save`: the page as one file in the downloads, listed there -- as Chrome saves it, as a PDF, or as HTML that
+    opens anywhere: its styles and images in it, what was typed in, no scripts."""
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.root, "dot.png"), "wb") as fh:
+            fh.write(DOT)
+        self.write("style.css", "body { background: url(bg.png) no-repeat; } h1 { color: rgb(10, 20, 30); }")
+        self.write("other.css", "h1 { font-weight: 900; } .x { background: url('img/x.png'); }")
+        url = self.serve("saved.html", "")
+        port = url.split(":")[2].split("/")[0]
+        self.other = f"http://127.0.0.1:{port}"                            # the same server, as another site
+        self.write("saved.html", SAVED.replace("{other}", self.other))
+        self.text("navigate", url=url)
+        self.assertTrue(self.until(lambda: self.js("[...document.images].every((i) => i.complete && i.naturalWidth)")))
+        self.js("who.value = 'Ada'; pw.value = 'hunter2'; ok.checked = true; score.value = '3'")
+        self.site = url.rsplit("/", 1)[0]
+
+    def saved(self, said: str) -> str:
+        return re.match(r"(.*) \(\d[\d.]* [kM]?B\)", said.split(" to ", 1)[1]).group(1)
+
+    def save(self, **args) -> dict:
+        return self.bs.call(self.key, "save", args)
+
+    def text(self, name: str, **args) -> str:
+        if name != "save":
+            return super().text(name, **args)
+        got = self.save(**args)
+        self.assertFalse(got.get("isError"), got)
+        return got["content"][0]["text"]
+
+    def test_html_one_file_that_opens_anywhere(self):
+        said = self.text("save", format="html")
+        path = self.saved(said)
+        self.assertEqual(os.path.dirname(path), browser.downloads_dir())
+        self.assertEqual(os.path.basename(path), "Paper 755 reviews.html")
+        self.assertIn("2 images in it", said)
+        html = open(path, encoding="utf-8").read()
+        self.assertIn("color: rgb(10, 20, 30)", html)                       # its own site's sheet
+        self.assertIn(f'url("{self.site}/bg.png")', html)                   # ... its url()s absolute
+        self.assertIn("font-weight: 900", html)                             # another site's, read from Chrome
+        self.assertIn(f'url("{self.other}/img/x.png")', html)
+        self.assertIn("color: rgb(1, 2, 3)", html)                          # a framework's, put in by script
+        self.assertEqual(html.count('src="data:image/png;base64,'), 2)
+        self.assertIn(f'<base href="{self.site}/saved.html">', html)
+        self.assertIn('id="who" value="Ada"', html)
+        self.assertNotIn("hunter2", html)                                   # never a password
+        self.assertRegex(html, r'id="ok" type="checkbox" checked')
+        self.assertIn("<option selected", html)
+        for gone in ("<script", "onclick", "javascript:", "insertRule", "galaxia-"):
+            self.assertNotIn(gone, html)
+        shown = self.b.state()["downloads"][-1]
+        self.assertEqual((shown["name"], shown["by"], shown["state"], shown["gone"]),
+                         ("Paper 755 reviews.html", "agent", "done", False))
+        self.assertEqual(shown["total"], os.path.getsize(path))
+
+    def test_mhtml_and_pdf(self):
+        mhtml = self.saved(self.text("save"))                               # mhtml unless said
+        self.assertTrue(mhtml.endswith(".mhtml"))
+        data = open(mhtml, "rb").read()
+        self.assertIn(b"Content-Location: " + f"{self.site}/style.css".encode(), data)
+        self.assertIn(b"Content-Type: image/png", data)
+        pdf = self.saved(self.save(format="pdf", name="reviews")["content"][0]["text"])
+        self.assertEqual(os.path.basename(pdf), "reviews.pdf")
+        self.assertTrue(open(pdf, "rb").read().startswith(b"%PDF"))
+        self.assertEqual([d["name"] for d in self.b.state()["downloads"]][-2:], [os.path.basename(mhtml), "reviews.pdf"])
+
+    def test_names(self):
+        first = self.saved(self.save(format="html", name="paper.html")["content"][0]["text"])
+        again = self.saved(self.save(format="html", name="paper")["content"][0]["text"])
+        self.assertEqual([os.path.basename(first), os.path.basename(again)], ["paper.html", "paper (1).html"])
+        for bad in ("../x", "sub/x", ".hidden", "a..b"):
+            got = self.save(name=bad)
+            self.assertTrue(got.get("isError"), bad)
+            self.assertIn("`name` is a file's name, no folder", got["content"][0]["text"])
+        self.assertIn("`format` is one of mhtml, pdf, html", self.save(format="png")["content"][0]["text"])
 
 class UsersChromeTest(Home):
     """"mine" against a stand-in for the user's Chrome -- one with its debugging on (headless here, a profile of its

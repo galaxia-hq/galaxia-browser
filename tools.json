@@ -649,6 +649,32 @@
   "handled_by": "backend"
  },
  {
+  "name": "save",
+  "description": "Save the page as a file in the Browser's downloads, where the user sees it: mhtml, the whole page as Chrome saves it; pdf; html, one file a browser opens anywhere, its styles and images in it, no scripts.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "format": {
+     "type": "string",
+     "enum": [
+      "mhtml",
+      "pdf",
+      "html"
+     ]
+    },
+    "name": {
+     "type": "string",
+     "description": "its file's name (no folder), else the page's title"
+    },
+    "tab": {
+     "type": "integer",
+     "description": "a tab's number, if not the one shown"
+    }
+   }
+  },
+  "handled_by": "backend"
+ },
+ {
   "name": "evaluate",
   "description": "Run a JavaScript expression in the page (awaited), its value as JSON; with `ref`, the element is `el`.",
   "input_schema": {

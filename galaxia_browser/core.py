@@ -174,6 +174,8 @@ UI_BINDING = "__galaxiaUISay"    # how it tells the platform (Runtime.addBinding
 UPLOAD_KEEP = 86400.0       # seconds a file the user gave a page is kept (the page reads it when it sends it, later)
 MAX_UPLOAD = 22_000_000     # the largest file the user gives a page through the view (sent as base64, in JSON)
 DOWNLOADS_KEPT = 50         # the downloads a Browser keeps listed (its `downloads` rows), the latest
+MAX_INLINE = 20_000_000     # the most characters of images a page saved as HTML (`save`) holds in itself, as data:
+SAVED_AS = {"mhtml": ".mhtml", "pdf": ".pdf", "html": ".html"}   # what `save` writes, and its files' endings
 DOWNLOAD_SAID = 0.25        # the least seconds between two states given its view for a download's progress alone
 #: navigator.webdriver false in ag's own Chrome. Started for automation (headless, a DevTools pipe), Chrome says so to
 #: every page, and Google's sign-in refuses it -- "Couldn't sign you in: This browser or app may not be secure", a
@@ -2230,6 +2232,27 @@ class Browser:
             _kept(lambda c: c.execute("DELETE FROM downloads WHERE key = ? AND n < ?", (self.key, first)))
         self._publish()
 
+    def page_saved(self, path: str, url: str) -> None:
+        """A page its agent saved (`save`) listed among its downloads, done: the agent's, the user seeing it there --
+        not told the agent again, whose result says it."""
+        name, size, now = os.path.basename(path), os.path.getsize(path), time.time()
+        with self.lock:
+            page = self.tabs[self.active].url if self.tabs else ""
+        guid = "saved-" + secrets.token_hex(8)
+        d = {"guid": guid, "name": name, "path": path, "url": url[:2000], "site": _download_site(url, page), "by": "agent",
+             "state": "done", "received": size, "total": size, "started": now, "ended": now, "seen": 0}
+        n = _kept(lambda c: c.execute(
+            "INSERT OR IGNORE INTO downloads (key, guid, name, path, url, site, by, state, received, total, started, ended)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'agent', 'done', ?, ?, ?, ?)",
+            (self.key, guid, name, path, d["url"], d["site"], size, size, now, now)).lastrowid)
+        with self.lock:
+            d["n"] = max(n or 0, max((x["n"] for x in self.downloads), default=0) + 1)
+            self.downloads.append(d)
+            del self.downloads[:-DOWNLOADS_KEPT]
+            first = self.downloads[0]["n"]
+        _kept(lambda c: c.execute("DELETE FROM downloads WHERE key = ? AND n < ?", (self.key, first)))
+        self._publish()
+
     def download_moved(self, guid: str, state: str, received: int = 0, total: int = 0, path: str = "",
                        failed: bool = False, name: str = "") -> None:
         """Chrome's word on one of its downloads: its progress ("inProgress": given its view at most every
@@ -3397,7 +3420,7 @@ def _site(url: str) -> str:
 
 
 #: The tools that only look at the page: shown as they look ("Looking at the page"), with no pause.
-READS = frozenset({"snapshot", "screenshot", "console", "network"})
+READS = frozenset({"snapshot", "screenshot", "console", "network", "save"})
 #: The tools whose result tells what they changed on the page (`Browsers._told_changes`).
 REPORTS = frozenset({"click", "type", "press", "select", "hover", "scroll", "navigate", "back", "forward", "reload", "tabs",
                      "evaluate", "upload", "dialog", "wait"})
@@ -3553,6 +3576,9 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
         return "Reading the page's console", "", ""
     if name == "network":
         return "Reading the page's requests", "", ""
+    if name == "save":
+        kind = str(args.get("format") or "mhtml").upper()
+        return f"Saving the page as {kind}", f"Saved the page as {kind}", f"Didn't save the page as {kind}"
     return "", "", ""
 
 
@@ -4283,7 +4309,9 @@ def instructions() -> str:
         "its other way (\"Other options\", \"Try another way\": a push to the user's phone, a code), or tell the user "
         "to.\n"
         "- A download's end is told you as a message from the Browser, yours or the user's: where it was saved once it "
-        "finished, or that it was canceled or failed. The user sees every download in the browser's bar.\n\n"
+        "finished, or that it was canceled or failed. The user sees every download in the browser's bar.\n"
+        "- To keep a page as a file, `save` it (html: one file with its styles and images), not a script copying its "
+        "HTML out.\n\n"
         "## Assume the user is using the page while you think\n\n"
         "The user may be using the browser at any moment, also while you are thinking and writing your next call: by "
         "the time it runs they may have typed into a field, ticked a box, sorted or filtered a list, scrolled, opened "
@@ -4534,6 +4562,55 @@ def _waiting_for(spec: dict) -> str:
     return " and ".join(out)
 
 
+#: A page as one HTML file (`save`'s html), from its document as it is now: its elements cloned, the values typed into
+#: its fields written in (never a password's), its scripts and their handlers taken out, a <base> for its addresses.
+#: Its stylesheets and images left as placeholders (args.mark + n) for what Python reads of them (`_t_save`): their
+#: addresses returned -- a sheet it can read (its own site's) put in whole here, its url()s made absolute.
+SAVE_JS = """(() => {
+  const doc = document, root = doc.documentElement.cloneNode(true), sheets = [], imgs = [];
+  const abs = (css, base) => css.replace(/url\\(\\s*(['"]?)([^'")]+)\\1\\s*\\)/g, (m, q, u) =>
+    /^(data:|#|[a-z][\\w+.-]*:)/i.test(u) ? m : 'url("' + new URL(u, base).href + '")');
+  const rules = (sheet) => { let list; try { list = sheet.cssRules; } catch (e) { return null; }
+    return [...list].map((r) => { if (r instanceof CSSImportRule && r.styleSheet) { const t = rules(r.styleSheet);
+      return t === null ? '@import url("' + r.styleSheet.href + '");' : abs(t, r.styleSheet.href || doc.baseURI); }
+      return r.cssText; }).join('\\n'); };
+  const pairs = (sel) => { const a = [...doc.querySelectorAll(sel)], b = [...root.querySelectorAll(sel)];
+    return a.length === b.length ? a.map((x, i) => [x, b[i]]) : []; };
+  for (const [el, c] of pairs('input, textarea, select')) {
+    if (el.localName === 'textarea') c.textContent = el.value;
+    else if (el.localName === 'select') [...el.options].forEach((o, j) => c.options[j] && c.options[j].toggleAttribute('selected', o.selected));
+    else if (el.type === 'checkbox' || el.type === 'radio') c.toggleAttribute('checked', el.checked);
+    else if (el.type !== 'password' && el.type !== 'file') c.setAttribute('value', el.value);
+    if (el.type === 'password') c.removeAttribute('value');
+  }
+  for (const [s, c] of pairs('style')) { const t = s.sheet && rules(s.sheet);
+    if (t && !s.textContent.trim()) c.textContent = t; }   // a framework's rules, put in by script
+  for (const [l, c] of pairs('link[rel~="stylesheet"]')) {
+    const style = doc.createElement('style'), t = l.sheet ? rules(l.sheet) : null;
+    if (l.media) style.media = l.media;
+    if (t !== null) style.textContent = abs(t, l.href);
+    else { style.textContent = '/*' + args.mark + 'sheet:' + sheets.length + '*/'; sheets.push(l.href); }
+    c.replaceWith(style);
+  }
+  for (const [im, c] of pairs('img')) { const src = im.currentSrc || im.src;
+    if (!src || src.startsWith('data:')) continue;
+    c.setAttribute('src', args.mark + 'img:' + imgs.length); imgs.push(src);
+    for (const a of ['srcset', 'sizes', 'loading']) c.removeAttribute(a); }
+  root.querySelectorAll('script, noscript, picture > source, base, meta[charset], meta[http-equiv], ' +
+    'link[rel~="preload"], link[rel~="modulepreload"], link[rel~="prefetch"]').forEach((e) => e.remove());
+  for (const el of root.querySelectorAll('*')) for (const a of [...el.attributes])
+    if (/^on/i.test(a.name) || /^\\s*javascript:/i.test(a.value)) el.removeAttribute(a.name);
+  const head = root.querySelector('head') || root.insertBefore(doc.createElement('head'), root.firstChild);
+  const adopted = (doc.adoptedStyleSheets || []).map(rules).filter((t) => t);
+  if (adopted.length) head.append(Object.assign(doc.createElement('style'), {textContent: adopted.join('\\n')}));
+  const base = doc.createElement('base'); base.href = doc.baseURI;
+  const meta = doc.createElement('meta'); meta.setAttribute('charset', 'utf-8');
+  head.prepend(meta, base);
+  return {html: '<!doctype html>\\n<!-- saved from ' + location.href.replace(/--/g, '%2D%2D') + ' -->\\n' + root.outerHTML,
+          sheets, imgs, title: doc.title};
+})()"""
+
+
 #: What `network` lists by its `type`: Chrome's resource types, lowercased -- `data`, a page's own data requests.
 NET_TYPES = ["data", "document", "fetch", "xhr", "script", "stylesheet", "image", "font", "media", "other"]
 NET_NAMED = {"document", "fetch", "xhr", "script", "stylesheet", "image", "font", "media", "eventsource"}
@@ -4652,6 +4729,31 @@ def _net_line(e: dict, now: float) -> str:
     return " ".join(b for b in bits if b)
 
 
+def _save_path(name: str, ending: str, given: bool) -> str:
+    """Where `save` writes: `name` -- the agent's, a file's name only, or the page's title made one -- in the downloads
+    folder, ending as its format does, " (1)" ... before it if taken."""
+    if given and (re.search(r"[/\\\x00]", name) or name.strip().startswith(".") or ".." in name):
+        raise BrowserError(f"Not saved: `name` is a file's name, no folder: not {name!r}.")
+    name = re.sub(r'(\s|[\\/:*?"<>|\x00-\x1f])+', " ", name).strip(" .")[:100] or "page"
+    if name.lower().endswith(ending):
+        name = name[:-len(ending)]
+    folder = downloads_dir()
+    os.makedirs(folder, exist_ok=True)
+    path, n = os.path.join(folder, name + ending), 0
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(folder, f"{name} ({n}){ending}")
+    return path
+
+
+def _absolute_css(css: str, base: str) -> str:
+    """A stylesheet's url()s made absolute, against its own address: put in a page, they'd be read against the page's."""
+    def one(m: "re.Match") -> str:
+        u = m.group(2).strip()
+        return m.group(0) if re.match(r"(data:|#|[a-z][\w+.-]*:)", u, re.I) else f'url("{urllib.parse.urljoin(base, u)}")'
+    return re.sub(r"""url\(\s*(['"]?)([^'")]+)\1\s*\)""", one, css)
+
+
 def _script_seconds(given: Any) -> float:
     """How long `evaluate`'s script is waited for: `seconds`, CALL_WAIT unless given, WAIT_MOST at most."""
     try:
@@ -4712,6 +4814,11 @@ TOOLS = [
            "request": {"type": "string", "description": "a ref: that request in full"},
            "body": {"type": "boolean", "description": "with `request`: its response body alone"},
            "whole": {"type": "boolean", "description": f"its body uncut (else cut at {MAX_EVAL:,}): in a program only"}}),
+    _tool("save", "Save the page as a file in the Browser's downloads, where the user sees it: mhtml, the whole page as "
+          "Chrome saves it; pdf; html, one file a browser opens anywhere, its styles and images in it, no scripts.",
+          {"format": {"type": "string", "enum": list(SAVED_AS)}, "name": {"type": "string", "description": "its file's "
+           "name (no folder), else the page's title"}, "tab": {"type": "integer", "description": "a tab's number, if "
+           "not the one shown"}}),
     _acting("evaluate", "Run a JavaScript expression in the page (awaited), its value as JSON; with `ref`, the element "
           "is `el`.", {"expression": {"type": "string"}, "ref": REF, "says": SAYS,
                        "args": {"type": "object", "description": "values the script reads as `args` (args.id, ...), "
@@ -6621,6 +6728,88 @@ class Browsers:
                 return None, f"not shown: {mime or 'binary'}, {_sized(len(raw))}"
             text = raw.decode("utf-8", "replace")
         return _hide_body(text), ""
+
+    def _t_save(self, b: Browser, args: dict) -> dict:
+        """The tab's page saved in the downloads folder (`downloads_dir`), listed among its downloads (`Browser.page_saved`):
+        as Chrome saves it (mhtml), printed (pdf), or one HTML file (SAVE_JS, its stylesheets and images read from
+        Chrome's own copies of them, Page.getResourceContent)."""
+        tab = b.tab(int(args["tab"]) - 1) if args.get("tab") is not None else b.tab()
+        kind = str(args.get("format") or "mhtml").lower()
+        if kind not in SAVED_AS:
+            raise BrowserError(f"Not saved: `format` is one of {', '.join(SAVED_AS)}, not {kind!r}.")
+        path = _save_path(str(args.get("name") or "") or tab.title or "page", SAVED_AS[kind], bool(args.get("name")))
+        cdp, said = self.chrome.cdp(), ""
+        if kind == "mhtml":
+            data = cdp.call("Page.captureSnapshot", {"format": "mhtml"}, tab.session, timeout=60)["data"].encode("utf-8")
+        elif kind == "pdf":
+            try:
+                got = cdp.call("Page.printToPDF", {"printBackground": True}, tab.session, timeout=60)
+            except CdpError:
+                raise BrowserError("Not saved: this Chrome can't print the page to PDF. Save it as mhtml or html.") from None
+            data = base64.b64decode(got["data"])
+        else:
+            data, said = self._as_html(cdp, tab)
+        try:
+            with open(path, "xb") as fh:
+                fh.write(data)
+        except FileExistsError:                          # (taken meanwhile)
+            raise BrowserError("Not saved: a file of that name appeared meanwhile: save it again.") from None
+        b.page_saved(path, tab.url)
+        return _result(f"Saved {_q(tab.title or tab.url, 60)} as {kind.upper()} to {path} ({_sized(len(data))})"
+                       f"{said}. The user sees it in the Browser's downloads; copy or move it with your own file tools.")
+
+    def _as_html(self, cdp: Cdp, tab: Tab) -> Tuple[bytes, str]:
+        mark = "galaxia-" + secrets.token_hex(6) + ":"
+        got = cdp.call("Runtime.evaluate", {"expression": "{ const args = " + json.dumps({"mark": mark}) + ";\n"
+                                            + SAVE_JS + "\n}", "returnByValue": True}, tab.session, timeout=60)
+        if got.get("exceptionDetails"):
+            raise BrowserError("Not saved: the page could not be read as HTML. Save it as mhtml instead.")
+        page = (got.get("result") or {}).get("value") or {}
+        html, sheets, imgs = str(page.get("html") or ""), list(page.get("sheets") or []), list(page.get("imgs") or [])
+        mimes: Dict[str, str] = {}
+        try:
+            stack = [cdp.call("Page.getResourceTree", {}, tab.session).get("frameTree") or {}]
+            while stack:
+                f = stack.pop()
+                mimes.update({r.get("url"): r.get("mimeType") or "" for r in f.get("resources") or []})
+                stack += f.get("childFrames") or []
+        except CdpError:
+            pass
+
+        def read(url: str) -> Optional[bytes]:
+            try:
+                r = cdp.call("Page.getResourceContent", {"frameId": tab.target, "url": url}, tab.session)
+            except (CdpError, Unanswered):
+                return None
+            text = r.get("content") or ""
+            return base64.b64decode(text) if r.get("base64Encoded") else text.encode("utf-8")
+        missed = 0
+        for i, href in enumerate(sheets):
+            css = read(href)
+            text = (_absolute_css(css.decode("utf-8", "replace"), href) if css is not None
+                    else f'@import url("{href}");').replace("</style", "<\\/style")
+            missed += css is None
+            html = html.replace(f"/*{mark}sheet:{i}*/", text, 1)
+        inlined, left, room = 0, 0, MAX_INLINE
+        for i, src in enumerate(imgs):
+            raw = read(src) if src.startswith(("http:", "https:", "file:", "blob:")) else None
+            uri = ""
+            if raw is not None:
+                mime = mimes.get(src) or ("image/svg+xml" if raw.lstrip()[:5] in (b"<svg ", b"<?xml") else "image/png")
+                uri = f"data:{mime};base64," + base64.b64encode(raw).decode()
+            if uri and len(uri) <= room:
+                room -= len(uri)
+                inlined += 1
+            else:
+                left += 1
+                uri = src.replace("&", "&amp;").replace('"', "&quot;")
+            html = html.replace(f'"{mark}img:{i}"', f'"{uri}"', 1)
+        bits = [f"{inlined} image{'s' if inlined != 1 else ''} in it"]
+        if left:
+            bits.append(f"{left} left as links ({'past ' + _sized(MAX_INLINE) if room < MAX_INLINE else 'not read'})")
+        if missed:
+            bits.append(f"{missed} stylesheet{'s' if missed != 1 else ''} Chrome no longer had, linked")
+        return html.encode("utf-8"), ": its styles and " + ", ".join(bits) + ", no scripts"
 
     def _t_evaluate(self, b: Browser, args: dict) -> dict:
         expression = str(args.get("expression") or "")

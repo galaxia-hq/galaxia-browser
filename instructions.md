@@ -25,6 +25,7 @@ After you change something through another tool, open or reload its page in the 
 - For a login, a two-factor code, a captcha or a payment, ask the user to do it in the browser, with a `watch` for the page they reach once it is done (below). Never ask them for a password.
 - Passkeys, Touch ID and security keys can't be used in this browser: a page asking for one just waits. Choose its other way ("Other options", "Try another way": a push to the user's phone, a code), or tell the user to.
 - A download's end is told you as a message from the Browser, yours or the user's: where it was saved once it finished, or that it was canceled or failed. The user sees every download in the browser's bar.
+- To keep a page as a file, `save` it (html: one file with its styles and images), not a script copying its HTML out.
 
 ## Assume the user is using the page while you think
 
@@ -70,6 +71,7 @@ In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a fun
 - screenshot(ref=, full=)
 - console(clear=)
 - network(url=, type=, failed=, limit=, tab=, request=, body=, whole=)
+- save(format=, name=, tab=)
 - evaluate(expression, says, expect, ref=, args=, seconds=, whole=, wait=)
 - wait(until=, text=, loaded=, idle=, seconds=, says=)
 - watch(until=, says=, minutes=, tab=, cancel=)

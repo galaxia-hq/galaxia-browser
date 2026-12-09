@@ -52,7 +52,7 @@ Never pause with sleep() or loop over snapshots to see whether something has hap
 
 ## Calling from a program
 
-Pass a script its values as `args` (`args={"id": 755}`, read as `args.id`), not written into its text; write it as a raw string, r"""...""".
+Pass a script its values as `args` (`args={"id": 755}`, read as `args.id`), not written into its text; write it as a raw string, r"""...""". A script that reads much -- fetching every item's data -- is one call with `seconds` (it counts against the program's time), not batches; `whole: true` returns a long value (a page's HTML) uncut, for the program to keep, not print.
 
 In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a function: its required arguments by position, in this order, the rest by name (and `instance=`, where you may use several Browsers) -- no need for help():
 - snapshot(ref=)
@@ -69,7 +69,7 @@ In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a fun
 - tabs(action=, index=, url=, expect=, wait=)
 - screenshot(ref=, full=)
 - console(clear=)
-- evaluate(expression, says, expect, ref=, args=, wait=)
+- evaluate(expression, says, expect, ref=, args=, seconds=, whole=, wait=)
 - wait(until=, text=, loaded=, idle=, seconds=, says=)
 - watch(until=, says=, minutes=, tab=, cancel=)
 - dialog(accept, text=)

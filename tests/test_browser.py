@@ -2382,7 +2382,8 @@ class MendedTest(ChromeBase):
     def test_a_script_that_never_finishes_is_told_to_wait_instead(self):
         with mock.patch.object(browser, "CALL_WAIT", 1.0):
             got = self.call("evaluate", expression="new Promise(() => {})", says="waiting forever")
-        self.assertIn("the script did not finish in 1 s. To wait for the page, don't wait in a script", self.said(got))
+        self.assertIn("the script did not finish in 1 s.", self.said(got))
+        self.assertIn("To wait for the page, don't wait in a script", self.said(got))
 
     def test_slips_are_told_with_what_to_write(self):
         nothing, note = self.ref(self.outline, 'button "Nothing here'), self.ref(self.outline, 'textbox "Note')
@@ -2553,6 +2554,57 @@ class ReadingTest(ChromeBase):
         self.assertEqual(self.text("evaluate", expression="args"), "the page's own")   # and none given: the page's
         self.text("evaluate", expression="let kept = 5")                    # without args, as the console: kept
         self.assertEqual(self.text("evaluate", expression="kept"), "5")
+
+    def test_a_long_script_runs_for_its_seconds_and_no_more(self):
+        sleep = "await new Promise((r) => setTimeout(r, args.ms)); 'done'"
+        with mock.patch.object(browser, "CALL_WAIT", 1.0), mock.patch.object(browser, "WAIT_MOST", 3.0):
+            got = self.call("evaluate", expression=sleep, args={"ms": 1600})   # past the default
+            self.assertTrue(got.get("isError"))
+            self.assertIn("did not finish in 1 s", got["content"][0]["text"])
+            self.assertIn("give `seconds`, up to 3", got["content"][0]["text"])
+            self.assertEqual(self.text("evaluate", expression=sleep, args={"ms": 1600}, seconds=2.5), "done")
+            start = time.time()
+            got = self.call("evaluate", expression=sleep, args={"ms": 5000}, seconds=600)   # past the most: the most
+            self.assertIn("did not finish in 3 s", got["content"][0]["text"])
+            self.assertLess(time.time() - start, 4.5)
+            got = self.call("evaluate", expression="1", seconds="soon")
+            self.assertIn("`seconds` is a number", got["content"][0]["text"])
+
+    def test_esc_stops_the_wait_for_a_long_script(self):
+        got = {}
+        running = threading.Thread(target=lambda: got.update(self.call(
+            "evaluate", expression="await new Promise((r) => setTimeout(r, 30000)); 1", seconds=60)))
+        running.start()
+        self.assertTrue(self.until(lambda: self.b.state()["acting"] is not None))
+        time.sleep(0.3)
+        stopped = time.time()
+        self.b.stop()
+        running.join(5)
+        self.assertFalse(running.is_alive())
+        self.assertLess(time.time() - stopped, 2)
+        self.assertTrue(got.get("isError"))
+        self.assertIn("the user stopped you (Esc) while your script ran", got["content"][0]["text"])
+
+    def test_a_long_value_is_cut_unless_whole(self):
+        big = "'<p>' + 'x'.repeat(900000)"
+        cut = self.text("evaluate", expression=big)
+        self.assertEqual(len(cut.split("…")[0]), browser.MAX_EVAL)
+        self.assertIn("(900,003 characters; in a program, `whole: true` returns all of it)", cut)
+        whole = self.text("evaluate", expression=big, whole=True)
+        self.assertEqual(len(whole), 900003)
+        rows = [{"id": i, "title": f"Paper {i}"} for i in range(3000)]       # a value, as JSON: whole, so it parses
+        self.assertEqual(json.loads(self.text("evaluate", expression="args.rows", args={"rows": rows}, whole=True)), rows)
+        with mock.patch.object(browser, "MAX_WHOLE", 1000):
+            got = self.call("evaluate", expression="'x'.repeat(2000)", whole=True)
+        self.assertTrue(got.get("isError"))
+        self.assertIn("its value is 2,000 characters, more than 1,000 even with `whole`", got["content"][0]["text"])
+
+    def test_what_a_script_changed_comes_apart_from_its_value(self):
+        got = self.call("evaluate", whole=True, expression="document.body.append(Object.assign("
+                        "document.createElement('button'), {textContent: 'Added'})); JSON.stringify({n: 1})")
+        self.assertFalse(got.get("isError"), got)
+        self.assertEqual(json.loads(got["content"][0]["text"]), {"n": 1})   # the value alone, as JSON
+        self.assertIn('button "Added"', "\n".join(c["text"] for c in got["content"][1:]))
 
 class UsersChromeTest(Home):
     """"mine" against a stand-in for the user's Chrome -- one with its debugging on (headless here, a profile of its

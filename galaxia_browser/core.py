@@ -159,6 +159,7 @@ QUICK_FOR = 0.2             # (wheel notches come ~0.1-0.15 s apart while scroll
 DRAG_PX = 4                 # how far a held button moves before it is a drag, not a shaky click
 MAX_SNAPSHOT = 40_000       # the most characters of a snapshot
 MAX_EVAL = 20_000           # the most characters of an evaluation's result
+MAX_WHOLE = 10_000_000      # ... and with `whole`: a page's HTML whole, for a program, which keeps it (not a model)
 MAX_PASTE = 1_000_000       # the most characters of a paste's text, and of its HTML
 MAX_HTML = 1_500            # the most characters of a pick's HTML
 CONSOLE_KEEP = 200          # the console messages kept per tab
@@ -4291,7 +4292,9 @@ def instructions() -> str:
         "it -- they need not tell you -- or told it ended unmet. Never poll or wait in a program for the user.\n\n"
         "## Calling from a program\n\n"
         "Pass a script its values as `args` (`args={\"id\": 755}`, read as `args.id`), not written into its text; "
-        "write it as a raw string, r\"\"\"...\"\"\".\n\n"
+        "write it as a raw string, r\"\"\"...\"\"\". A script that reads much -- fetching every item's data -- is "
+        "one call with `seconds` (it counts against the program's time), not batches; `whole: true` returns a long "
+        "value (a page's HTML) uncut, for the program to keep, not print.\n\n"
         "In a galaxia_exec program, `b = galaxia.app(\"browser\")` gives each tool as a function: its required "
         "arguments by position, in this order, the rest by name (and `instance=`, where you may use several "
         "Browsers) -- no need for help():\n" + _calls()).strip()
@@ -4477,6 +4480,14 @@ def _waiting_for(spec: dict) -> str:
     return " and ".join(out)
 
 
+def _script_seconds(given: Any) -> float:
+    """How long `evaluate`'s script is waited for: `seconds`, CALL_WAIT unless given, WAIT_MOST at most."""
+    try:
+        return max(1.0, min(float(given), WAIT_MOST)) if given is not None else CALL_WAIT
+    except (TypeError, ValueError):
+        raise BrowserError(f"Not done: `seconds` is a number of seconds, {WAIT_MOST:g} at most: not {given!r}.") from None
+
+
 def _acting(name: str, description: str, properties: Optional[dict] = None, required: Optional[list] = None) -> dict:
     """A tool that acts on the page (ACTS): its `expect` required; `wait`, what to wait for after it (THEN_WAIT)."""
     return _tool(name, description, {**(properties or {}), "expect": EXPECT, "wait": THEN_WAIT},
@@ -4522,7 +4533,11 @@ TOOLS = [
     _acting("evaluate", "Run a JavaScript expression in the page (awaited), its value as JSON; with `ref`, the element "
           "is `el`.", {"expression": {"type": "string"}, "ref": REF, "says": SAYS,
                        "args": {"type": "object", "description": "values the script reads as `args` (args.id, ...), "
-                                "instead of writing them into its text"}}, ["expression", "says"]),
+                                "instead of writing them into its text"},
+                       "seconds": {"type": "number", "description": f"the most it may run: {CALL_WAIT:g} by default, "
+                                   f"{WAIT_MOST:g} at most"},
+                       "whole": {"type": "boolean", "description": f"its value uncut (else cut at {MAX_EVAL:,} "
+                                 "characters): in a program only"}}, ["expression", "says"]),
     _tool("wait", "Wait until the page is as you need it, instead of a pause or a loop of snapshots: until every check "
           "in `until` is true, `text` shows, it has `loaded`, or it is `idle` -- all you give, at once. It looks again "
           f"every {WAIT_EVERY:g} s, returns as soon as they hold, and fails after `seconds` ({WAIT_DEFAULT:g} by default, "
@@ -6331,16 +6346,23 @@ class Browsers:
             tab, node, obj = b.resolve(str(args["ref"]))
             self._unchanged(b, cdp, tab, node, _canon(args["ref"]))
             b.acting_on("running a script", b.box_of(cdp, tab, node))   # its element outlined
+        seconds = _script_seconds(args.get("seconds"))
         self._let_go(b)                                  # it may run a while: the user's input not held up by it
         before = self._quiet(cdp, b, tab)                # whether it changes the page's elements (`_told_changes`)
         b.mutated = False
         try:
-            got = self._script(cdp, tab, expression, obj if args.get("ref") else None, args.get("args"))
+            got = self._script(cdp, tab, expression, obj if args.get("ref") else None, args.get("args"), seconds,
+                               b.halt.is_set)
         except Unanswered:
-            raise BrowserError(f"Not done: the script did not finish in {CALL_WAIT:g} s. To wait for the page, don't wait "
-                               "in a script: give the action before `wait`, or call `wait`, with what the page will show "
-                               "(until: [checks]) -- the Browser waits for it. What the script did meanwhile, if anything, "
-                               "is not known: look at the page.") from None
+            raise BrowserError(f"Not done: the script did not finish in {seconds:g} s. A script that reads much (many "
+                               f"fetches) may take longer: give `seconds`, up to {WAIT_MOST:g}. To wait for the page, "
+                               "don't wait in a script: give the action before `wait`, or call `wait`, with what the page "
+                               "will show (until: [checks]) -- the Browser waits for it. What the script did meanwhile, if "
+                               "anything, is not known: look at the page.") from None
+        if got is None:                                  # the user's Esc, while it ran: not waited for further
+            raise BrowserError("Not done: the user stopped you (Esc) while your script ran; it may still be running in "
+                               "the page, its value not waited for.\nAct on the page again only after their next "
+                               "message: tell them where you stopped, and wait.")
         after = self._quiet(cdp, b, tab)
         b.mutated = after is None or before is None or after.get("n") != before.get("n")
         if got.get("exceptionDetails"):
@@ -6349,28 +6371,41 @@ class Browsers:
         r = got.get("result") or {}
         value = r.get("value") if "value" in r else r.get("description", r.get("type"))
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
-        return _result(text if len(text) <= MAX_EVAL else text[:MAX_EVAL] + f"… ({len(text)} characters)")
+        if args.get("whole"):
+            if len(text) > MAX_WHOLE:
+                raise BrowserError(f"Not returned: its value is {len(text):,} characters, more than {MAX_WHOLE:,} even "
+                                   "with `whole`. Return less: only the parts you need, or a slice at a time "
+                                   "(args={\"from\": 0}).")
+            return _result(text)
+        return _result(text if len(text) <= MAX_EVAL else text[:MAX_EVAL] + f"… ({len(text):,} characters; in a "
+                       "program, `whole: true` returns all of it)")
 
-    def _script(self, cdp: Cdp, tab: Tab, expression: str, obj: Optional[str], given: Any = None) -> dict:
+    def _script(self, cdp: Cdp, tab: Tab, expression: str, obj: Optional[str], given: Any = None,
+                seconds: float = CALL_WAIT, stop: Optional[Callable[[], bool]] = None) -> Optional[dict]:
         """`evaluate`'s script run: on its element (`obj`, as `el`), or as the console runs it -- with `given` (its
         `args`), where it has them, as `args`: a value of its own, never its text's, and nothing of it left in the
-        page after (a page's own `args` untouched)."""
+        page after (a page's own `args` untouched). Waited for `seconds` (Unanswered past them); None once `stop`
+        holds (the user's Esc), its value not waited for. (Chrome's own `timeout` ends a script's synchronous part
+        after 15 s: a loop that long holds the user's page.)"""
+        end = time.time() + seconds
+
+        def call(method: str, params: dict) -> Optional[dict]:
+            got = cdp.call(method, params, tab.session, timeout=max(0.1, end - time.time()), until=stop)
+            return None if not got and stop is not None and stop() else got
         if obj:
-            got = cdp.call("Runtime.callFunctionOn", {"objectId": obj, "returnByValue": True, "awaitPromise": True,
-                                                      "arguments": [{"value": given}],
-                                                      "functionDeclaration": "async function (args) { const el = this; "
-                                                      f"return await eval({json.dumps(expression)}); }}"}, tab.session)
-        else:                                            # as the console runs it: `await`, `let` again; a promise awaited
-            if given is not None:                        # in a block of its own: `args` its, and gone after it
-                expression = f"{{ const args = {json.dumps(given)};\n{expression}\n}}"
-            got = cdp.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "replMode": True,
-                                                "timeout": 15000}, tab.session)
-            r = got.get("result") or {}
-            if not got.get("exceptionDetails") and r.get("objectId"):
-                got = cdp.call("Runtime.awaitPromise", {"promiseObjectId": r["objectId"], "returnByValue": True}, tab.session) \
-                    if r.get("subtype") == "promise" else cdp.call("Runtime.callFunctionOn", {
-                        "objectId": r["objectId"], "functionDeclaration": "function () { return this; }", "returnByValue": True},
-                        tab.session)
+            return call("Runtime.callFunctionOn", {"objectId": obj, "returnByValue": True, "awaitPromise": True,
+                                                   "arguments": [{"value": given}],
+                                                   "functionDeclaration": "async function (args) { const el = this; "
+                                                   f"return await eval({json.dumps(expression)}); }}"})
+        if given is not None:                            # in a block of its own: `args` its, and gone after it
+            expression = f"{{ const args = {json.dumps(given)};\n{expression}\n}}"
+        got = call("Runtime.evaluate", {"expression": expression, "awaitPromise": True, "replMode": True,
+                                        "timeout": 15000})  # as the console runs it: `await`, `let` again
+        r = (got or {}).get("result") or {}
+        if got and not got.get("exceptionDetails") and r.get("objectId"):
+            got = call("Runtime.awaitPromise", {"promiseObjectId": r["objectId"], "returnByValue": True}) \
+                if r.get("subtype") == "promise" else call("Runtime.callFunctionOn", {
+                    "objectId": r["objectId"], "functionDeclaration": "function () { return this; }", "returnByValue": True})
         return got
 
     def _t_wait(self, b: Browser, args: dict) -> dict:

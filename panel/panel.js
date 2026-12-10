@@ -1335,7 +1335,7 @@
     sheet.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.preventDefault(); sheet.remove(); } });
     b.host.append(sheet);
     const draw = async () => {
-      let sites = [];
+      let sites;
       try { sites = (await get("sites")).sites || []; } catch (e) { note.textContent = e.message; note.classList.add("err"); return; }
       note.textContent = sites.length ? "What you said for this group's agents. An agent asks again for a site taken away."
         : "None yet: an agent asks you the first time it uses a site. This computer's own pages need no asking.";

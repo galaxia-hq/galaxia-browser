@@ -142,6 +142,11 @@ WATCH_DEFAULT = 30.0        # minutes a watch lasts, unless it says
 WATCH_MOST = 240.0          # ... and at most: its Browser's Chrome kept running meanwhile
 WATCH_KEEP = 20             # the most watches a Browser keeps at once
 WATCH_AGENT_EVERY = 15.0    # seconds between looks at whether a watch's agent is still open (closed: it ends)
+ASK_WAIT = 60.0             # seconds an agent's call waits for the user to say whether agents may use a site (`_ask`)
+ASK_LASTS = 86400.0         # ... and the most a question stays in the Browser's bar unanswered: dropped then, waking no one
+FOR_NOW = 3600.0            # seconds "Allow for an hour" lasts, and "Don't allow": for the group's agents (`answer_site`)
+OWN_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")   # this computer's own: its pages need no asking (*.localhost too)
+SITE_ANSWERED = "site_answered"   # the kind of the [[messages]] (app.toml) telling an agent the user's late answer: it wakes
 WATCH_MET = "watch_met"     # the kinds of the [[messages]] (app.toml) a watch's notes say they are: met (it wakes
 WATCH_ENDED = "watch_ended"  # its agent: `wakes`, Galaxia 1.12) or ended unmet (never wakes)
 ACTING_KEEP = 1.2           # seconds after the agent's action a change of the page is still taken as its doing
@@ -266,6 +271,16 @@ CREATE TABLE IF NOT EXISTS downloads (
     ended       REAL,
     seen        INTEGER NOT NULL DEFAULT 0,
     UNIQUE (key, guid)
+);
+-- What the user said of agents of a group (`gatherer`) using a site, in its Browsers (`Browsers.answer_site`): `rule`
+-- "allow" or "deny", `until` when it ends (epoch seconds; NULL, for good: "Always allow").
+CREATE TABLE IF NOT EXISTS sites (
+    gatherer    TEXT NOT NULL,
+    site        TEXT NOT NULL,
+    rule        TEXT NOT NULL,
+    until       REAL,
+    at          REAL NOT NULL,
+    PRIMARY KEY (gatherer, site)
 )"""
 DOWNLOAD_FIELDS = ("n", "guid", "name", "path", "url", "site", "by", "state", "received", "total", "started", "ended",
                    "seen")
@@ -893,6 +908,20 @@ COOKIE_KEYS = ("name", "value", "domain", "path", "secure", "httpOnly", "sameSit
 SECOND_LEVEL = {"co", "com", "net", "org", "ac", "gov", "edu", "ne", "or", "go"}   # co.uk, com.au, ...: a site is one more
 
 
+def _site_key(url: str) -> Optional[str]:
+    """The site whose use by agents the user is asked about, of a page's address: its registrable domain (`site_of`:
+    bbc.co.uk for news.bbc.co.uk), an IP address as it is -- None for this computer's own pages (OWN_HOSTS,
+    *.localhost) and what is no site (file:, about:, data:, chrome:, a blank tab), which need no asking."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        host = (u.hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https", "ws", "wss") or not host or host in OWN_HOSTS or host.endswith(".localhost"):
+        return None
+    return site_of(host)
+
+
 def site_of(domain: str) -> str:
     """The site a cookie's domain is of, as a person names it: figma.com for .www.figma.com; bbc.co.uk."""
     d = (domain or "").strip(".").lower()
@@ -1358,6 +1387,10 @@ class Browser:
         # each tab's (target's) page and where it was scrolled to when the agent last looked at it in pixels -- a
         # screenshot of what shows, a script: the points it acts at are of then (`Browsers._still_where`)
         self.shots: Dict[str, Tuple[str, float, float]] = {}
+        # what it asks the user: whether agents of its group may use a site (`Browsers._ask`), one question a site --
+        # {n, site, who, what, at, channels (the agents waiting on it), done (an Event), rule (their answer), late}
+        self.asks: List[dict] = []
+        self.ask_n = 0
         self.viewers: List[Viewer] = []
         self.frame: Optional[dict] = None                # the last frame, for a viewer joining
         self.seq = 0
@@ -1997,7 +2030,8 @@ class Browser:
                     "cursor": tab.cursor if tab else "", "tip": tab.tip if tab else None,
                     "popup": {k: v for k, v in tab.popup.items() if k != "ctx"} if tab and tab.popup else None,
                     "chooser": {k: v for k, v in tab.chooser.items() if k != "node"} if tab and tab.chooser else None,
-                    "downloads": downloads, "watches": watches}
+                    "downloads": downloads, "watches": watches,
+                    "asks": [{k: a[k] for k in ("n", "site", "who", "what")} for a in self.asks]}
 
     def _publish(self) -> None:
         """Its state given each page showing it, and drawn in the ag app's page (`_draw_cues`) whether one does or not:
@@ -4441,6 +4475,11 @@ def instructions() -> str:
         "e-refs, each with a picture of it you can read).\n"
         "- For a login, a two-factor code, a captcha or a payment, ask the user to do it in the browser, with a `watch` "
         "for the page they reach once it is done (below). Never ask them for a password.\n"
+        "- The first time you act on or look at a site, the user may be asked in the Browser's bar whether agents of "
+        "this group may use it (this computer's own pages never ask). Your call waits for their answer, a minute at "
+        "most: allowed, it goes on; not allowed, it is refused -- tell the user what you can't do without it, and "
+        "don't reach the site another way. With no answer yet, it says so: end your turn, saying you wait for it -- "
+        "you are woken when they answer.\n"
         "- Passkeys, Touch ID and security keys can't be used in this browser: a page asking for one just waits. Choose "
         "its other way (\"Other options\", \"Try another way\": a push to the user's phone, a code), or tell the user "
         "to.\n"
@@ -5103,10 +5142,12 @@ class Browsers:
     """Every Browser the platform serves (module doc)."""
 
     def __init__(self, tell: Optional[Callable[[str, str], None]] = None,
-                 open_agent: Optional[Callable[[str, str], Optional[bool]]] = None):
+                 open_agent: Optional[Callable[[str, str], Optional[bool]]] = None,
+                 agent_name: Optional[Callable[[str, str], str]] = None):
         self.tell_fn = tell                              # (key, text): what its agent is told (backend.py's)
         self.open_agent = open_agent                     # (key, channel): whether that agent is open -- False closed by
                                                          # the user, None not known (backend.py's): a watch's ends
+        self.agent_name = agent_name                     # (key, channel): the agent's name, as the user knows it, or ""
         self.lock = threading.Lock()
         self.open: Dict[str, Browser] = {}
         self.owner: Dict[str, str] = {}                  # a tab's target id, and its session id -> its Browser's key
@@ -5577,6 +5618,9 @@ class Browsers:
             return self._steps(key, args)
         if name == "watch":
             try:
+                if args.get("until") is not None:        # (it reads the page, as a check does)
+                    b = self.get(key)
+                    self._gate(b, self._gated(b, name, args), name, channel)
                 return self._watch(key, args, channel)
             except BrowserError as exc:
                 return _result(str(exc), error=True)
@@ -5601,15 +5645,6 @@ class Browsers:
             b.live(loaded=True)
             self.chrome.touch()
             tab = b.tab()
-            if name in ("mouse", "drag"):                # what is at its points, to say what it does
-                ctx.update(self._spots(b, tab, args))
-                with b.lock:
-                    b.doing = _phrases(b, name, args, None, ctx)[0]
-            if tab.dialog and name not in ("dialog", "tabs", "console", "network"):
-                d = tab.dialog
-                return _result(f"The page shows {_a(d.get('type')).lower()} dialog: {json.dumps(d.get('message', ''))}"
-                                  f"{' (default answer ' + json.dumps(d['default']) + ')' if d.get('default') else ''}. "
-                                  "Answer it with the dialog tool first.", error=True)
             if acts:
                 try:
                     checks = _checks(name, args.get("expect"))
@@ -5625,6 +5660,16 @@ class Browsers:
                     then["since"] = begun                # (what it waits for may come of the action itself)
                     with b.lock:
                         then["tabs"] = len(b.tabs)
+            self._gate(b, self._gated(b, name, args), name, channel)   # the site's use: the user asked first
+            if name in ("mouse", "drag"):                # what is at its points, to say what it does
+                ctx.update(self._spots(b, tab, args))
+                with b.lock:
+                    b.doing = _phrases(b, name, args, None, ctx)[0]
+            if tab.dialog and name not in ("dialog", "tabs", "console", "network"):
+                d = tab.dialog
+                return _result(f"The page shows {_a(d.get('type')).lower()} dialog: {json.dumps(d.get('message', ''))}"
+                                  f"{' (default answer ' + json.dumps(d['default']) + ')' if d.get('default') else ''}. "
+                                  "Answer it with the dialog tool first.", error=True)
             if listed and b.halt.is_set():               # the user stopped it (Esc): until their next message
                 raise BrowserError(HALTED)
             if acts:
@@ -5638,6 +5683,11 @@ class Browsers:
                 self._expect(b, checks, begun)               # as the action will find it: the user's input held
             got = getattr(self, f"_t_{name}")(b, args)
             self._reread(b)
+            gone = self._gone_to(b, name, got, channel) if acts else None
+            if gone is not None:                         # (a site the agent may not use: none of its page told)
+                if listed:
+                    self._done(b, name, args, ctx, got, begun)
+                return gone
             if listed:
                 self._done(b, name, args, ctx, got, begun)
             got = self._meanwhile(b, got, begun) if acts else got
@@ -5652,6 +5702,142 @@ class Browsers:
             self._let_go(b)
             b.doing = ""
             b.acted()
+
+    # -- the sites agents may use: SETTINGS["sites"] "ask" (by default: the user asked, in the Browser's bar), or "any"
+
+    def _gated(self, b: Browser, name: str, args: dict) -> str:
+        """The address of the site a call needs the user's leave for: where `navigate` (or a new tab) goes, the tab a
+        `network` or `save` reads, else the tab shown; "" for none (tabs listed, switched to or closed)."""
+        try:
+            if name == "navigate":
+                url, words = _typed(str(args.get("url") or ""))
+                return SEARCH if words else url
+            if name == "tabs":
+                return _url(str(args["url"])) if args.get("action") == "new" and args.get("url") else ""
+            if name in ("network", "save") and args.get("tab"):
+                return b.tab(int(args["tab"]) - 1).url
+            return b.tab().url
+        except (BrowserError, TypeError, ValueError):
+            return ""
+
+    def _rule(self, group: str, site: str) -> str:
+        """What the user said of agents of `group` using `site`, while it lasts: "allow", "deny", or "" (not said)."""
+        row = in_db(lambda c: c.execute("SELECT rule, until FROM sites WHERE gatherer = ? AND site = ?",
+                                        (group, site)).fetchone())
+        if row is None or (row["until"] is not None and row["until"] <= time.time()):
+            return ""
+        return row["rule"]
+
+    def _gate(self, b: Browser, url: str, name: str, channel: Optional[str]) -> None:
+        """Nothing if the agent may use the site of `url` -- this computer's own, or one the user allowed agents of the
+        Browser's group, or any site (SETTINGS "sites": "any") -- else the user asked (`_ask`): a BrowserError if they
+        don't allow it, or have not answered in ASK_WAIT seconds."""
+        site = _site_key(url)
+        if site is None or str(SETTINGS.get("sites") or "ask") == "any":
+            return
+        rule = self._rule(b.gatherer, site) or self._ask(b, site, name, channel)
+        if rule == "allow":
+            return
+        if rule == "deny":
+            raise BrowserError(f"Not done: the user did not allow agents to use {site}. Tell them what you can't do "
+                               "without it, and don't reach it another way (another tool, a script, a command).")
+        raise BrowserError(f"Not done yet: agents may use {site} once the user allows it, and they are asked in the "
+                           f"Browser's bar -- no answer in {ASK_WAIT:g} s. End your turn now, saying you wait for it: "
+                           "you are woken when they answer. (A question left unanswered goes from the bar after "
+                           f"{ASK_LASTS / 3600:g} hours, waking no one; your next call on {site} asks again.)")
+
+    def _ask(self, b: Browser, site: str, name: str, channel: Optional[str]) -> str:
+        """The user asked in the Browser's bar whether agents of its group may use `site` -- one question a site,
+        whichever agent asks; the agent named (`agent_name`) -- and waited for, ASK_WAIT seconds at most: "allow" or
+        "deny", their answer; "" none yet (the question kept, the agent woken once answered: `answer_site`). The
+        user's Esc stops the wait."""
+        who = ""
+        if channel and self.agent_name is not None:
+            try:
+                who = str(self.agent_name(b.key, channel) or "")
+            except Exception:  # noqa: BLE001 - not named: the question asked all the same
+                who = ""
+        with b.lock:
+            now = time.time()
+            b.asks = [a for a in b.asks if now - a["at"] < ASK_LASTS]
+            ask = next((a for a in b.asks if a["site"] == site), None)
+            if ask is None:
+                b.ask_n += 1
+                ask = {"n": b.ask_n, "site": site, "who": who or "An agent", "what": b.doing or name, "at": now,
+                       "channels": [], "done": threading.Event(), "rule": "", "late": False}
+                b.asks.append(ask)
+            if channel and channel not in ask["channels"]:
+                ask["channels"].append(channel)
+        b.acting_on(f"asking you whether agents may use {site}")
+        b._publish()
+        end = time.time() + ASK_WAIT
+        while not ask["done"].is_set() and time.time() < end:
+            if b.halt.is_set():
+                raise BrowserError(HALTED)
+            ask["done"].wait(0.25)
+        if not ask["done"].is_set():
+            ask["late"] = True
+        return ask["rule"]
+
+    def answer_site(self, key: str, n: int, answer: str) -> bool:
+        """The user's answer to Browser `key`'s question `n` -- "hour" (allowed FOR_NOW), "always", or "deny" (refused
+        FOR_NOW) -- kept for its group; every question of the group's Browsers about that site answered with it, and
+        each agent whose call stopped waiting for it woken with it (SITE_ANSWERED). -> whether there was such a
+        question."""
+        b = self.get(key)
+        with b.lock:
+            ask = next((a for a in b.asks if a["n"] == n), None)
+        if ask is None or answer not in ("hour", "always", "deny"):
+            return False
+        site, group, now = ask["site"], b.gatherer, time.time()
+        rule = "deny" if answer == "deny" else "allow"
+        until = None if answer == "always" else now + FOR_NOW
+        in_db(lambda c: c.execute("INSERT OR REPLACE INTO sites (gatherer, site, rule, until, at) VALUES (?, ?, ?, ?, ?)",
+                                  (group, site, rule, until, now)))
+        said = (f"The user allowed agents to use {site} " + ("from now on" if answer == "always" else "for an hour")
+                + ": go on with what you were doing there.") if rule == "allow" else \
+            f"The user did not allow agents to use {site}: tell them what you can't do without it."
+        with self.lock:
+            same = [x for x in self.open.values() if x.gatherer == group]
+        for x in same:
+            with x.lock:
+                hit = [a for a in x.asks if a["site"] == site]
+                x.asks = [a for a in x.asks if a["site"] != site]
+            for a in hit:
+                a["rule"] = rule
+                a["done"].set()
+                for ch in a["channels"] if a["late"] else []:
+                    self.tell(x.key, said, ch, SITE_ANSWERED, {"says": said})
+            x._publish()
+        return True
+
+    def sites(self, key: str) -> List[dict]:
+        """The sites the user said agents of Browser `key`'s group may, or may not, use, while it lasts: [{site, rule,
+        until}], the latest said first."""
+        group, now = self.get(key).gatherer, time.time()
+        rows = in_db(lambda c: c.execute("SELECT site, rule, until FROM sites WHERE gatherer = ? ORDER BY at DESC",
+                                         (group,)).fetchall())
+        return [dict(r) for r in rows if r["until"] is None or r["until"] > now]
+
+    def forget_site(self, key: str, site: str) -> bool:
+        """What the user said of agents of Browser `key`'s group using `site`, taken back: asked again next time."""
+        group = self.get(key).gatherer
+        return bool(in_db(lambda c: c.execute("DELETE FROM sites WHERE gatherer = ? AND site = ?",
+                                              (group, site)).rowcount))
+
+    def _gone_to(self, b: Browser, name: str, got: dict, channel: Optional[str]) -> Optional[dict]:
+        """An action that took the tab shown to a site the agent may not use (a link clicked, a form sent, back,
+        a redirect): the user asked (`_gate`); not allowed, the action's result without the page's words -> it; None
+        if the agent may see it."""
+        try:
+            self._gate(b, b.tab().url, name, channel)
+            return None
+        except BrowserError as exc:
+            if str(exc) == HALTED:
+                raise
+            first = next((c.get("text", "") for c in got.get("content") or [] if c.get("type") == "text"), "")
+            done = first.split(" The page is now")[0].split("\n")[0]
+            return _result(f"{done} It went to {_site_key(b.tab().url)}.\n{exc}", error=True)
 
     def _steps(self, key: str, args: dict, word: str = "Step") -> dict:
         """`steps`: each step run as its own tool's call would be (`call`: its checks, what the user is shown), in

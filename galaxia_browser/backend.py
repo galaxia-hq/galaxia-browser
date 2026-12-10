@@ -34,7 +34,9 @@ Its panel's requests (its galaxia.request and galaxia.stream):
          pick {x, y | box}, unpick {id}, dialog {accept, text}, copy {cut}, choose {n, index, value}, find {q, back,
          again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {n}, tab {action, index, url, to, muted,
          step}, stop, watch {page, visible}, where {i}, download {action: reveal | cancel {n} | folder | seen | clear}
-         (the bar's list of its downloads: core.py's `Browser.download_begun`)
+         (the bar's list of its downloads: core.py's `Browser.download_begun`), site {n, answer: hour | always | deny}
+         (the user's answer to whether agents of its group may use a site: core.py's `Browsers.answer_site`)
+    GET  sites / POST sites {site}   what the user said of the sites its group's agents use / one taken back
     POST scheme {scheme}     the platform's theme, light or dark: every Browser's pages shown in it
     GET  logins / POST logins {sites}   the user's Chrome's sites with logins / those copied into the Browsers' Chrome
     GET  visited?q= / POST visited {forget}   the pages to suggest for what is typed in the address bar, {pages: [{url,
@@ -117,7 +119,17 @@ def setup(galaxia) -> "core.Browsers":
         except GalaxiaError:
             return None
 
-    browsers = core.Browsers(tell, open_agent)
+    def agent_name(key: str, channel: str) -> str:
+        """The agent `channel`'s name, as the list shows it (agents.state): "" if it can't be told."""
+        here = heres.get(key)
+        try:
+            if here is None:
+                here = galaxia.at(key)
+            return str((here.agents.state(channel) or {}).get("name") or "")
+        except GalaxiaError:
+            return ""
+
+    browsers = core.Browsers(tell, open_agent, agent_name)
 
     def keep(here, opening: bool = False) -> None:
         """The instance a Browser of the app's (its row made, if it has none yet); at its first use in this process
@@ -414,6 +426,21 @@ def setup(galaxia) -> "core.Browsers":
     def watch(here, body):
         browser(here).watch(_text(body, "page")[:64], bool(body.get("visible")))
         return {}
+
+    @route("POST", "site")
+    def site(here, body):                                # the user's answer: may agents of its group use a site?
+        browser(here)
+        return {"done": browsers.answer_site(here.instance.id, int(body.get("n") or 0), _text(body, "answer"))}
+
+    @route("GET", "sites")
+    def sites(here, query):                              # what the user said of the sites its group's agents use
+        browser(here)
+        return {"sites": browsers.sites(here.instance.id)}
+
+    @route("POST", "sites")
+    def forget_site(here, body):                         # one of them taken back: asked again next time
+        browser(here)
+        return {"done": browsers.forget_site(here.instance.id, _text(body, "site"))}
 
     @route("POST", "where")
     def where(here, body):

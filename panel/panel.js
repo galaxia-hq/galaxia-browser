@@ -152,9 +152,10 @@
     b.dragBox, b.hint, b.tip, b.dialog, b.chooser, b.cover);
   b.picks = el("div", { class: "bw-picks", "aria-label": "Picked in the browser", hidden: "" });
   b.waits = el("div", { class: "bw-waits", role: "status", "aria-label": "What the agent waits for you to do", hidden: "" });
+  b.asks = el("div", { class: "bw-asks", role: "alert", "aria-label": "Sites agents ask to use", hidden: "" });
   b.feed = bwFeed(b);
   b.host = document.getElementById("app");
-  b.host.append(b.tabs, b.bar, b.waits, b.stage, b.picks, b.feed.root, sayEl);
+  b.host.append(b.tabs, b.bar, b.asks, b.waits, b.stage, b.picks, b.feed.root, sayEl);
   bwTabDrag(b);
   document.addEventListener("keydown", (ev) => {     // the Browser's keys while the panel has them, not the page
     if (!ev.defaultPrevented && !ev.target.closest?.(".bw-sheet") && bwKey(b, ev)) ev.preventDefault();
@@ -417,6 +418,7 @@
       : err ? "The browser did not open." : "Opening the browser…" }), err ? el("div", { class: "err", text: err }) : null].filter(Boolean));
     bwPicks(b);
     bwWaits(b);
+    bwAsks(b);
     bwUiDraw(b);
   }
   // The outline of what the agent acts on (`kind` "doing"), did ("done": flashed, then fading over 3 s), didn't
@@ -1301,6 +1303,44 @@
       el("button", { type: "button", "aria-label": `Stop waiting: ${w.says}`, title: "Stop waiting (the agent is told)", text: "×",
         onclick: () => post("unwatch", { id: w.id }).catch(bwSay(b)) }))));
   }
+  // What the Browser asks the user (core.py's `Browsers._ask`): whether agents of its group may use a site -- the agent
+  // that asks named, and what it was doing -- for an hour, always, or not; answered for every Browser of the group.
+  function bwAsks(b) {
+    const asks = (b.state || {}).asks || [];
+    const sig = signature(asks.map((a) => [a.n, a.site, a.who, a.what]));
+    if (b.asks.dataset.sig === sig) return;
+    b.asks.dataset.sig = sig;
+    b.asks.hidden = !asks.length;
+    const answer = (a, how) => post("site", { n: a.n, answer: how }).catch(bwSay(b));
+    b.asks.replaceChildren(...asks.map((a) => el("div", { class: "ak" },
+      el("span", { class: "q" }, el("b", { text: a.who }), " wants to use ", el("b", { text: a.site }),
+        a.what ? el("span", { class: "wh", text: ` (${a.what})` }) : null),
+      el("span", { class: "row" },
+        el("button", { type: "button", title: "Agents of this group may use it for an hour", onclick: () => answer(a, "hour") }, "Allow for an hour"),
+        el("button", { type: "button", title: "Agents of this group may use it from now on", onclick: () => answer(a, "always") }, "Always allow"),
+        el("button", { type: "button", class: "no", title: "The agent is told you didn't allow it", onclick: () => answer(a, "deny") }, "Don't allow")))));
+  }
+  // The sites the user said agents of the Browser's group may, or may not, use: each taken back with ×.
+  async function sitesSheet() {
+    const list = el("div", { class: "list", role: "group", "aria-label": "Sites" });
+    const note = el("div", { class: "note", text: "Loading…" });
+    const sheet = bwShield(el("div", { class: "bw-sheet", role: "dialog", "aria-label": "Sites agents may use" },
+      el("div", { class: "box" }, el("h4", { text: "Sites agents may use" }), note, list,
+        el("div", { class: "row" }, el("button", { type: "button", onclick: () => sheet.remove() }, "Close")))));
+    sheet.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.preventDefault(); sheet.remove(); } });
+    b.host.append(sheet);
+    const draw = async () => {
+      let sites = [];
+      try { sites = (await get("sites")).sites || []; } catch (e) { note.textContent = e.message; note.classList.add("err"); return; }
+      note.textContent = sites.length ? "What you said for this group's agents. An agent asks again for a site taken away."
+        : "None yet: an agent asks you the first time it uses a site. This computer's own pages need no asking.";
+      list.replaceChildren(...sites.map((s) => el("div", { class: "site" }, el("span", { text: s.site }),
+        el("span", { class: "n", text: s.rule === "deny" ? "not allowed, for now" : s.until ? "for now" : "always" }),
+        el("button", { type: "button", "aria-label": `Take back ${s.site}`, title: "Take it back: agents ask again", text: "×",
+          onclick: () => post("sites", { site: s.site }).then(draw).catch(bwSay(b)) }))));
+    };
+    draw();
+  }
   // The chips of what the user picked, under the page: each told the agent at once, put away after the user's next
   // message to it, or taken off here.
   function bwPicks(b) {
@@ -1477,6 +1517,7 @@
         zs, zoomBtn("Zoom in", "+", 1)) : null,
       item("Find in page…", `${KEY}F`, () => bwFindOpen(b)),
       el("hr"),
+      item("Sites agents may use…", "", () => sitesSheet()),
       el("button", { type: "button", role: "menuitem", disabled: mine ? "" : null,
         title: mine ? "Already uses your Chrome's logins" : "Copy site logins from your Chrome to the Browsers",
         onclick: () => { closeMore(); logins(); } }, "Import logins from your Chrome…")));

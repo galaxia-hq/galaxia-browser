@@ -78,7 +78,10 @@ class AppTest(Faked):
         self.assertTrue(all(t.handled_by == "backend" for t in m.tools))
         self.assertEqual(m.instructions.strip(), core.instructions().strip())            # instructions.md: core's
         self.assertEqual([(s.name, s.type, s.default, s.from_config) for s in m.settings],
-                         [("chrome", "path", "", ""), ("profile", "choice", "own", ""), ("video", "boolean", True, "")])
+                         [("chrome", "path", "", ""), ("profile", "choice", "own", ""), ("sites", "choice", "ask", ""),
+                          ("video", "boolean", True, "")])
+        said = {k.kind: k.wakes for k in m.messages}   # (a late answer to whether agents may use a site wakes its agent)
+        self.assertEqual(said.get("site_answered"), True)
 
     def test_an_instance_is_a_browser_on_its_folder_its_things_in_the_app_s_folder(self):
         fake, bs = self.fake()
@@ -96,7 +99,7 @@ class AppTest(Faked):
 
     def test_its_settings_given_its_core_at_its_start_and_as_the_user_changes_them(self):
         fake, bs = self.fake()
-        self.assertEqual(core.SETTINGS, {"chrome": "", "profile": "own", "video": True})   # (the defaults: none set)
+        self.assertEqual(core.SETTINGS, {"chrome": "", "profile": "own", "sites": "ask", "video": True})   # (defaults)
         self.assertEqual((core.mode(), core.video_on()), ("own", True))
         exe = os.path.join(self.root, "chrome")
         with open(exe, "w") as fh:
@@ -296,6 +299,12 @@ class ServedTest(ScratchHomeBase):
         self.assertEqual(ask("browser", unknown, "POST", "nav", {"url": "x"})[0], 404)
         self.assertEqual(ask("browser", self.inst, "POST", "nosuch", {})[0], 404)
         self.assertEqual(ask("browser", self.inst, "POST", "file", b"x" * 40_000_001)[0], 413)   # too large a body
+
+    def test_the_sites_its_group_s_agents_may_use_answered_listed_and_taken_back(self):
+        ask = self.d.app_ask
+        self.assertEqual(ask("browser", self.inst, "POST", "site", {"n": 7, "answer": "hour"})[1], {"done": False})
+        self.assertEqual(self.d.app_get("browser", self.inst, "sites"), {"sites": []})
+        self.assertEqual(ask("browser", self.inst, "POST", "sites", {"site": "example.com"})[1], {"done": False})
 
     def test_the_address_bar_s_suggestions_for_every_browser(self):
         data = self.d.data_folder("browser")

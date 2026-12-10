@@ -44,6 +44,14 @@ shape = "notice"
 line = "Done: {says}"
 wakes = true
 
+# (1.12) The user's answer, given after the agent stopped waiting for it, to whether agents may use a site (core's
+# `answer_site`): it starts the agent's next turn, so it goes on -- or tells the user what it can't do -- unasked.
+[[messages]]
+kind = "site_answered"
+shape = "notice"
+line = "{says}"
+wakes = true
+
 [[messages]]
 kind = "watch_ended"
 shape = "notice"
@@ -74,6 +82,14 @@ type = "choice"
 choices = ["own", "mine"]
 default = "own"
 description = "own: a Chrome of the Browser's own, its logins apart from yours. mine: your own Chrome, running, with your logins and history (turn on its remote debugging at chrome://inspect/#remote-debugging, Chrome 144 or later)."
+
+[[settings]]
+name = "sites"
+label = "Sites agents may use"
+type = "choice"
+choices = ["ask", "any"]
+default = "ask"
+description = "ask: an agent's first action on, or look at, a site asks you first, in the Browser's bar -- allowed for an hour, always, or not, for the agents of its group; this computer's own pages (localhost, files) never ask. any: agents use any site."
 
 [[settings]]
 name = "video"

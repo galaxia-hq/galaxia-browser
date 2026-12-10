@@ -3212,3 +3212,125 @@ class PointsTest(ChromeBase):
         got = self.call("wait", request="never.json", seconds=0.3)
         self.assertTrue(got.get("isError"))
         self.assertIn('no request to an address holding "never.json" yet', self.said(got))
+
+
+
+class SiteKeyTest(unittest.TestCase):
+    def test_a_page_s_site_and_this_computer_s_own_pages(self):
+        for url, site in (("https://news.bbc.co.uk/a?b=1", "bbc.co.uk"), ("https://www.figma.com/file/x", "figma.com"),
+                          ("http://10.0.0.7:8080/", "10.0.0.7"), ("wss://chat.example.org/s", "example.org"),
+                          ("http://localhost:3000/", None), ("http://app.localhost/", None), ("http://127.0.0.1:9/", None),
+                          ("http://[::1]:8000/", None), ("file:///tmp/a.html", None), ("about:blank", None),
+                          ("data:text/html,hi", None), ("chrome://version", None), ("", None), ("http://[bad", None)):
+            self.assertEqual(browser._site_key(url), site, url)
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class SitesTest(ChromeBase):
+    """The sites agents may use: an agent's first action on, or look at, a site asks the user in the Browser's bar --
+    the agent named -- for the agents of its group; the call waits for the answer, a while; a late answer wakes it.
+    Here this computer's own pages (localhost, 127.0.0.1) are taken for sites, as the tests have no other."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.object(browser, "OWN_HOSTS", ("0.0.0.0",)), mock.patch.object(browser, "ASK_WAIT", 5.0)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.write("secret.html", "<!doctype html><title>Elsewhere</title><p>Secret page words</p>")
+        self.url = self.serve("start.html", "<!doctype html><title>Start</title><a href=\"OTHER\">Go elsewhere</a>")
+        self.other = self.url.replace("localhost", "127.0.0.1").replace("start.html", "secret.html")
+        self.write("start.html", f"<!doctype html><title>Start</title><a href=\"{self.other}\">Go elsewhere</a>")
+
+    def browsers(self) -> "browser.Browsers":
+        return browser.Browsers(lambda key, text, *said: (self.noted.append((key, text, *said)) if said
+                                                          else self.told_to.append((key, text))),
+                                agent_name=lambda key, channel: {"c1": "Booking agent"}.get(channel, ""))
+
+    def calling(self, name: str, channel: str = "c1", key: str = "", **args) -> dict:
+        """The call, in a thread of its own (it waits for the user): {"got": its result, once it ends}."""
+        out: dict = {}
+        threading.Thread(target=lambda: out.setdefault("got", self.bs.call(key or self.key, name, checked(name, args),
+                                                                             channel)), daemon=True).start()
+        return out
+
+    def asked(self, b=None) -> dict:
+        b = b or self.b
+        self.assertTrue(self.until(lambda: b.state()["asks"], 5), "not asked")
+        return b.state()["asks"][0]
+
+    def said(self, got: dict) -> str:
+        return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+    def test_a_site_is_asked_once_and_allowed_for_the_group(self):
+        out = self.calling("navigate", url=self.url)
+        ask = self.asked()
+        self.assertEqual((ask["site"], ask["who"]), ("localhost", "Booking agent"))
+        self.assertTrue(ask["what"].startswith("Opening localhost"), ask)
+        self.assertNotIn("got", out)                     # (waiting for the answer)
+        self.assertTrue(self.bs.answer_site(self.key, ask["n"], "hour"))
+        self.assertTrue(self.until(lambda: "got" in out, 10))
+        self.assertFalse(out["got"].get("isError"), out["got"])
+        self.assertEqual(self.b.state()["asks"], [])
+        self.assertEqual([(s["site"], s["rule"], s["until"] is not None) for s in self.bs.sites(self.key)],
+                         [("localhost", "allow", True)])
+        self.assertIn("Start", self.text("snapshot"))    # (asked no more)
+        other = self.bs.keep(secrets.token_hex(8), self.root, "g")["key"]   # the group's other Browser: allowed too
+        self.assertFalse(self.bs.call(other, "navigate", checked("navigate", {"url": self.url}), "c1").get("isError"))
+        apart = self.bs.keep(secrets.token_hex(8), self.root, "h")["key"]   # another group's: asked
+        with mock.patch.object(browser, "ASK_WAIT", 0.3):
+            got = self.bs.call(apart, "navigate", checked("navigate", {"url": self.url}), "c1")
+        self.assertIn("Not done yet: agents may use localhost once the user allows it", self.said(got))
+
+    def test_not_allowed_is_a_plain_refusal_and_asked_no_more_for_a_while(self):
+        self.settings(sites="ask")
+        out = self.calling("navigate", url=self.other)
+        ask = self.asked()
+        self.assertEqual(ask["site"], "127.0.0.1")
+        self.bs.answer_site(self.key, ask["n"], "deny")
+        self.assertTrue(self.until(lambda: "got" in out, 10))
+        self.assertTrue(out["got"].get("isError"))
+        self.assertTrue(self.said(out["got"]).startswith("Not done: the user did not allow agents to use 127.0.0.1. "
+                                                         "Tell them what you can't do without it"), self.said(out["got"]))
+        begun = time.time()
+        got = self.call("navigate", url=self.other)      # refused at once, not asked again
+        self.assertLess(time.time() - begun, 2)
+        self.assertIn("did not allow agents to use 127.0.0.1", self.said(got))
+        self.assertEqual(self.b.state()["asks"], [])
+
+    def test_an_answer_after_the_call_stopped_waiting_wakes_the_agent(self):
+        with mock.patch.object(browser, "ASK_WAIT", 0.5):
+            got = self.bs.call(self.key, "navigate", checked("navigate", {"url": self.url}), "c1")
+        said = self.said(got)
+        self.assertIn("Not done yet: agents may use localhost once the user allows it, and they are asked in the "
+                      "Browser's bar -- no answer in 0.5 s. End your turn now", said)
+        self.assertIn("A question left unanswered goes from the bar after 24 hours, waking no one", said)
+        ask = self.b.state()["asks"][0]                  # (the question stays)
+        self.assertTrue(self.bs.answer_site(self.key, ask["n"], "always"))
+        self.assertEqual(self.noted[-1][2:4], ("c1", browser.SITE_ANSWERED))
+        self.assertIn("The user allowed agents to use localhost from now on", self.noted[-1][1])
+        self.assertEqual([(s["site"], s["until"]) for s in self.bs.sites(self.key)], [("localhost", None)])
+        self.assertFalse(self.call("navigate", url=self.url).get("isError"))
+        self.assertTrue(self.bs.forget_site(self.key, "localhost"))   # taken back: asked again
+        with mock.patch.object(browser, "ASK_WAIT", 0.3):
+            self.assertIn("Not done yet", self.said(self.call("snapshot")))
+
+    def test_an_action_that_goes_to_another_site_tells_none_of_its_page(self):
+        out = self.calling("navigate", url=self.url)
+        self.bs.answer_site(self.key, self.asked()["n"], "hour")
+        self.assertTrue(self.until(lambda: "got" in out, 10))
+        out = self.calling("click", ref='link "Go elsewhere"')
+        ask = self.asked()
+        self.assertEqual(ask["site"], "127.0.0.1")
+        self.bs.answer_site(self.key, ask["n"], "deny")
+        self.assertTrue(self.until(lambda: "got" in out, 10))
+        said = self.said(out["got"])
+        self.assertTrue(out["got"].get("isError"))
+        self.assertTrue(said.startswith('Clicked link "Go elsewhere"'), said)
+        self.assertIn("It went to 127.0.0.1.\nNot done: the user did not allow agents to use 127.0.0.1.", said)
+        self.assertNotIn("Secret page words", said)
+        self.assertIn("did not allow", self.said(self.call("snapshot")))
+
+    def test_any_site_where_the_setting_says_so(self):
+        self.settings(sites="any")
+        self.assertFalse(self.call("navigate", url=self.other).get("isError"))
+        self.assertEqual(self.b.state()["asks"], [])

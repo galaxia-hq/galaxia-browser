@@ -11,6 +11,7 @@ import queue
 import re
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1622,10 +1623,9 @@ setTimeout(() => { document.title = 'Gmail API ready'; document.body.insertAdjac
 </script>"""
 
 
-@unittest.skipUnless(browser.available(), "no Chrome here")
-class WaitTest(ChromeBase):
-    """Waiting for the page, against a real Chrome: the wait tool, and an action's `wait` -- going on the moment what
-    it waits for holds, saying what is not so yet when it doesn't, never holding up the user's input."""
+class EnableBase(ChromeBase):
+    """A page whose API a click turns on (ENABLE), served over http://localhost -- its /slow answered after ?ms=
+    milliseconds -- and looked at: `enable`, its button's ref."""
 
     def setUp(self):
         super().setUp()
@@ -1655,6 +1655,13 @@ class WaitTest(ChromeBase):
 
     def said(self, got: dict) -> str:
         return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class WaitTest(EnableBase):
+    """Waiting for the page, against a real Chrome: the wait tool, and an action's `wait` -- going on the moment what
+    it waits for holds, saying what is not so yet when it doesn't, failing at once once it went wrong (`fail_if`) or
+    nothing changes (`stalled`), never holding up the user's input."""
 
     def test_an_action_s_wait_goes_on_the_moment_the_page_shows_it_took_effect(self):
         begun = time.time()
@@ -1745,6 +1752,199 @@ class WaitTest(ChromeBase):
         self.assertTrue(self.text("wait", seconds=0.1).startswith("Waited 0.1 s (a fixed pause: wait for what the page"))
         self.assertIn("wait=", browser.instructions())
 
+    def test_fail_if_ends_a_wait_the_moment_the_page_shows_it_went_wrong(self):
+        self.js("setTimeout(() => { out.textContent = 'Error: quota exceeded'; }, 400)")
+        begun = time.time()
+        got = self.call("wait", until=[{"js": "out.textContent === 'API enabled'"}], seconds=10,
+                        fail_if=[{"js": "out.textContent.startsWith('Error')"}])
+        said = self.said(got)
+        self.assertTrue(got.get("isError"), said)
+        self.assertLess(time.time() - begun, 3, "not the 10 s it could have waited")
+        self.assertRegex(said, r"^Failed after \d+\.\d s \(its check\): fail_if 1 holds: "
+                               r"out\.textContent\.startsWith\('Error'\)\.\nThe page is \"Gmail API")
+
+    def test_stalled_ends_a_wait_on_a_page_that_does_not_change_by_itself(self):
+        never = [{"js": "out.textContent === 'never'"}]
+        with mock.patch.object(browser, "STALLED_LEAST", 0.5):
+            begun = time.time()
+            got = self.call("wait", until=never, seconds=20, stalled=1.5)
+            took = time.time() - begun
+            said = self.said(got)
+            self.assertTrue(got.get("isError"), said)
+            self.assertTrue(said.startswith("Not met: nothing changed on the page for 1.5 s (its check): until 1 is still "
+                                            "false: out.textContent === 'never'.\nThe page is \"Gmail API"), said)
+            self.assertGreater(took, 1.4)
+            self.assertLess(took, 6, "not the 20 s it could have waited")
+            # a page that keeps changing never stalls -- unless what is waited on is one element of it, given as `ref`
+            self.js("window.tick = setInterval(() => { document.title = 'Gmail API ' + Date.now(); }, 200)")
+            said = self.said(self.call("wait", until=never, seconds=2.5, stalled=1))
+            self.assertTrue(said.startswith("Not met in 2.5 s (its check)"), said)
+            got = self.call("wait", until=never, seconds=10, stalled={"seconds": 1, "ref": self.enable})
+            self.assertTrue(self.said(got).startswith(f"Not met: nothing changed in {self.enable} for 1 s (its check)"),
+                            self.said(got))
+
+    def test_notify_needs_a_background_wait(self):
+        got = self.call("wait", until=[{"js": "out.textContent === 'never'"}], notify={"every": 60})
+        self.assertTrue(got.get("isError"))
+        self.assertIn("`notify` needs `background: true`", self.said(got))
+
+    def test_a_call_its_asker_cancelled_stops_waiting_at_once(self):
+        """The harness gave up the call (its Esc, a task stopped): the wait goes, and the bar's "waiting for" with it --
+        not run on to its limit."""
+        cancelled, out = threading.Event(), {}
+        waiting = threading.Thread(target=lambda: out.update(got=self.bs.call(
+            self.key, "wait", {"until": [{"js": "out.textContent === 'never'"}], "seconds": 20}, "c1",
+            cancelled=cancelled)))
+        begun = time.time()
+        waiting.start()
+        self.assertTrue(self.until(lambda: "waiting for" in ((self.b.acting or {}).get("label") or "")))
+        cancelled.set()
+        waiting.join(5)
+        self.assertLess(time.time() - begun, 3)
+        self.assertEqual(self.said(out["got"]), browser.CANCELLED)
+        self.assertTrue(self.until(lambda: self.b.state()["acting"] is None))
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class AwayTest(EnableBase):
+    """A background wait (`wait`'s `background`), against a real Chrome: set at once, its agent woken once it is met --
+    or fails, stalls, runs out, or the user's x drops it (WAIT_UNMET, which wakes it too; their Esc does not) -- and,
+    with `notify`, while it runs (WAIT_NOTE); an action's `wait` in the background; a watch's `fail_if`."""
+
+    def away(self, **args) -> dict:
+        return self.bs.call(self.key, "wait", {"background": True, **args}, "c1")
+
+    def test_it_returns_at_once_and_wakes_its_agent_once_met(self):
+        self.js("setTimeout(() => { out.textContent = 'API enabled'; }, 1500)")
+        begun = time.time()
+        got = self.away(until=[{"js": "out.textContent === 'API enabled'"}], says="the API to be enabled")
+        self.assertLess(time.time() - begun, 1.0)
+        said = self.said(got)
+        self.assertFalse(got.get("isError"), said)
+        self.assertTrue(said.startswith("Wait w1 set, on tab 1: the API to be enabled. A message from the Browser starts "
+                                        "your next turn once it is met, fails or runs out (10 min)"), said)
+        self.assertEqual(self.b.state()["watches"], [{"id": "w1", "kind": "wait", "says": "the API to be enabled", "tab": 1}])
+        self.assertTrue(self.bs.waits())
+        self.assertIn("w1 (wait, tab 1): the API to be enabled", self.said(self.bs.call(self.key, "watch", {}, "c1")))
+        self.assertTrue(self.until(lambda: self.noted, 6), "not told once it was met")
+        key, text, channel, kind, fields = self.noted[0]
+        self.assertEqual((key, channel, kind), (self.key, "c1", browser.WATCH_MET))
+        self.assertRegex(text, r"^\(From the Browser: wait met\) Your wait w1 is met after \d+ s: the API to be enabled\. "
+                               r"The page is \"Gmail API")
+        self.assertEqual(self.b.state()["watches"], [])
+        said = self.said(self.away(until=[{"js": "out.textContent === 'API enabled'"}]))
+        self.assertTrue(said.startswith("Met already: its check. No wait set: go on. The page is \"Gmail API"), said)
+        self.assertEqual(self.b.state()["watches"], [])
+
+    def test_failing_stalling_or_running_out_wakes_its_agent_saying_why(self):
+        never = [{"js": "out.textContent === 'never'"}]
+        with mock.patch.object(browser, "STALLED_LEAST", 0.5):
+            cases = (({"fail_if": [{"js": "out.textContent === 'Error'"}]}, lambda: self.js("out.textContent = 'Error'"),
+                      "(From the Browser: wait failed) Your wait w1 (its check) failed: fail_if 1 holds: "
+                      "out.textContent === 'Error'. The page is \"Gmail API"),
+                     ({"stalled": 1}, lambda: None,
+                      "(From the Browser: wait ended) Your wait w1 (its check) ended unmet: nothing changed on the page "
+                      "for 1 s. Still not so: until 1 is still false: out.textContent === 'never'. The page is \"Gmail"),
+                     ({"seconds": 1}, lambda: None,
+                      "(From the Browser: wait ended) Your wait w1 (its check) ended unmet: it lasted its 1 s and the "
+                      "page never showed it."))
+            for extra, do, says in cases:
+                with self.subTest(says=says):
+                    self.noted.clear()
+                    self.js("out.textContent = 'off'")
+                    got = self.away(until=never, **extra)
+                    self.assertFalse(got.get("isError"), self.said(got))
+                    do()
+                    self.assertTrue(self.until(lambda: self.noted, 6), says)
+                    key, text, channel, kind, fields = self.noted[0]
+                    self.assertEqual((channel, kind), ("c1", browser.WAIT_UNMET))
+                    self.assertTrue(text.startswith(says), text)
+                    self.assertEqual(self.b.state()["watches"], [])
+        self.js("out.textContent = 'Error'")             # failing already: none set
+        got = self.away(until=never, fail_if=[{"js": "out.textContent === 'Error'"}])
+        self.assertTrue(got.get("isError"))
+        self.assertTrue(self.said(got).startswith("Failed already: fail_if 1 holds: out.textContent === 'Error' -- no "
+                                                  "wait set."), self.said(got))
+        self.assertEqual(self.b.state()["watches"], [])
+
+    def test_the_user_s_x_wakes_its_agent_their_esc_does_not(self):
+        never = [{"js": "out.textContent === 'never'"}]
+        self.away(until=never, says="the report")
+        self.bs.unwatch(self.key, "w1", "the user canceled it")
+        self.assertTrue(self.until(lambda: self.noted, 3))
+        self.assertEqual(self.noted[0][1:4], ("(From the Browser: wait ended) Your wait w1 (the report) ended unmet: the "
+                                              "user canceled it.", "c1", browser.WAIT_UNMET))
+        self.noted.clear()
+        self.away(until=never, says="the report")
+        self.b.stop()
+        self.assertTrue(self.until(lambda: self.noted, 3))
+        self.assertEqual(self.noted[0][3], browser.WATCH_ENDED)
+        self.assertEqual(self.said(self.away(until=never)), browser.HALTED, "stopped: none set until their next message")
+        self.b.sent()
+        self.noted.clear()
+        self.away(until=never)
+        self.assertEqual(self.said(self.bs.call(self.key, "wait", {"cancel": "w1"}, "c1")), "Wait w1 dropped.")
+        time.sleep(0.8)
+        self.assertEqual(self.noted, [], "dropped by the agent itself: nothing told it")
+
+    def test_notify_wakes_its_agent_while_it_runs(self):
+        with mock.patch.object(browser, "NOTIFY_LEAST", 0.5), mock.patch.object(browser, "NOTE_GAP", 0.8):
+            got = self.away(until=[{"js": "out.textContent === 'never'"}], says="the report",
+                            notify={"every": 1.5, "on": ["navigated"], "milestones": [{"js": "out.textContent === 'half'"}]})
+            self.assertFalse(got.get("isError"), self.said(got))
+            self.js("out.textContent = 'half'")
+            self.assertTrue(self.until(lambda: self.noted, 3))
+            key, text, channel, kind, fields = self.noted[0]
+            self.assertEqual((channel, kind), ("c1", browser.WAIT_NOTE))
+            self.assertRegex(text, r"^\(From the Browser: wait w1, \d+ s in\) Milestone 1 holds: out\.textContent === "
+                                   r"'half'\. Still waiting for the report: until 1 is still false: .*The page is \"Gmail")
+            self.assertEqual(fields["what"], "w1: milestone 1 holds: out.textContent === 'half'")
+            self.assertTrue(self.until(lambda: len(self.noted) >= 2, 4), "no note every 1.5 s")
+            self.assertRegex(self.noted[1][1], r"Still waiting for the report: .* since the last note, (nothing on it "
+                                               r"changed|its elements changed \d+ times?)\.")
+            self.js("location.hash = '#step2'")
+            self.assertTrue(self.until(lambda: any("tab went to http" in n[1] and "#step2" in n[1]
+                                                   for n in self.noted), 4))
+        self.assertEqual(sum("Milestone 1" in n[1] for n in self.noted), 1, "a milestone told once")
+        self.bs.call(self.key, "wait", {"cancel": "w1"}, "c1")
+
+    def test_an_action_s_wait_in_the_background(self):
+        self.js("window.ms = 3000")
+        begun = time.time()
+        with mock.patch.object(browser, "SETTLE_MOST", 0.5):
+            got = self.bs.call(self.key, "click", {"ref": self.enable, "expect": HOLDS, "wait": {
+                "until": [{"js": "out.textContent === 'API enabled'"}], "background": True,
+                "says": "the API to be enabled"}}, "c1")
+        said = self.said(got)
+        self.assertFalse(got.get("isError"), said)
+        self.assertLess(time.time() - begun, 2.5, "not waited for")
+        self.assertIn('Clicked button "Enable"', said)
+        self.assertIn("Then: Wait w1 set, on tab 1: the API to be enabled.", said)
+        self.assertTrue(self.until(lambda: self.noted, 8))
+        self.assertEqual(self.noted[0][3], browser.WATCH_MET)
+
+    def test_a_watch_takes_fail_if_too(self):
+        got = self.bs.call(self.key, "watch", {"until": [{"js": "document.getElementById('agree').checked"}],
+                                               "says": "you tick I agree",
+                                               "fail_if": [{"js": "out.textContent === 'Error'"}]}, "c1")
+        self.assertFalse(got.get("isError"), self.said(got))
+        self.js("out.textContent = 'Error'")
+        self.assertTrue(self.until(lambda: self.noted, 3))
+        self.assertEqual(self.noted[0][3], browser.WAIT_UNMET)
+        self.assertTrue(self.noted[0][1].startswith("(From the Browser: watch failed) Your watch w1 (you tick I agree) "
+                                                    "failed: fail_if 1 holds"), self.noted[0][1])
+
+    def test_kept_across_the_app_s_restart(self):
+        self.away(until=[{"js": "out.textContent === 'never'"}], says="the report",
+                  fail_if=[{"js": "out.textContent === 'Error'"}], stalled=60)
+        again = self.browsers()
+        self.addCleanup(again.close)
+        self.assertEqual(again.watches_of(self.key), [{"id": "w1", "kind": "wait", "says": "the report", "tab": 1}])
+        spec = again.watches[self.key]["w1"]["spec"]
+        self.assertEqual((spec["until"], spec["fail_if"], spec["stalled"], spec["background"]),
+                         ([{"js": "out.textContent === 'never'"}], [{"js": "out.textContent === 'Error'"}],
+                          {"seconds": 60.0}, True))
+
 
 @unittest.skipUnless(browser.available(), "no Chrome here")
 class WatchTest(ChromeBase):
@@ -1769,7 +1969,7 @@ class WatchTest(ChromeBase):
         self.assertFalse(got.get("isError"), got)
         self.assertTrue(self.said(got).startswith("Watch w1 set, on tab 1: once every check holds, a message from the "
                                                   "Browser starts your next turn."), self.said(got))
-        self.assertEqual(self.b.state()["watches"], [{"id": "w1", "says": "you tick I agree", "tab": 1}])
+        self.assertEqual(self.b.state()["watches"], [{"id": "w1", "kind": "watch", "says": "you tick I agree", "tab": 1}])
         self.assertTrue(self.bs.waits())
         self.assertIn("w1 (tab 1): you tick I agree", self.said(self.bs.call(self.key, "watch", {}, "c1")))
         time.sleep(1.2)
@@ -1802,12 +2002,13 @@ class WatchTest(ChromeBase):
         got = self.bs.call(self.key, "watch", {"until": self.ticked, "says": "x"}, None)
         self.assertIn("only an agent sets one", self.said(got))
 
-    def test_it_ends_unmet_telling_why_and_never_waking(self):
-        cases = (("the user stopped you (Esc)", lambda: self.b.stop()),
-                 ("the user canceled it", lambda: self.bs.unwatch(self.key, "w1", "the user canceled it")),
+    def test_it_ends_unmet_telling_why_waking_its_agent_but_on_the_user_s_esc(self):
+        cases = (("the user stopped you (Esc)", lambda: self.b.stop(), browser.WATCH_ENDED),
+                 ("the user canceled it", lambda: self.bs.unwatch(self.key, "w1", "the user canceled it"),
+                  browser.WAIT_UNMET),
                  ("it lasted its 1 min and the page never showed it",
-                  lambda: self.bs.watches[self.key]["w1"].update(until=time.time())))
-        for why, end in cases:
+                  lambda: self.bs.watches[self.key]["w1"].update(until=time.time()), browser.WAIT_UNMET))
+        for why, end, ends in cases:
             with self.subTest(why=why):
                 self.noted.clear()
                 self.b.sent()                            # (a stop lifted, as the user's next message lifts it)
@@ -1816,7 +2017,7 @@ class WatchTest(ChromeBase):
                 end()
                 self.assertTrue(self.until(lambda: self.noted, 3), why)
                 key, text, channel, kind, fields = self.noted[0]
-                self.assertEqual((channel, kind), ("c1", browser.WATCH_ENDED))
+                self.assertEqual((channel, kind), ("c1", ends))
                 self.assertEqual(text, f"(From the Browser: watch ended) Your watch w1 (you sign in) ended unmet: {why}.")
                 self.assertEqual(self.b.state()["watches"], [])
         self.noted.clear()
@@ -1856,9 +2057,65 @@ class WatchTest(ChromeBase):
         self.watch(until=self.ticked, says="you tick I agree")
         again = self.browsers()                          # the app's process started again: the same folder, its table
         self.addCleanup(again.close)
-        self.assertEqual(again.watches_of(self.key), [{"id": "w1", "says": "you tick I agree", "tab": 1}])
+        self.assertEqual(again.watches_of(self.key), [{"id": "w1", "kind": "watch", "says": "you tick I agree",
+                                                     "tab": 1}])
         self.assertTrue(again.waits())
         self.assertIsNone(again.watches[self.key]["w1"]["target"])   # (bound by its place once its tabs are open)
+
+
+class AwaySpecTest(unittest.TestCase):
+    """What a wait takes beyond what it waits for (`_wait_spec`): `background`, `fail_if`, `stalled`, `notify`."""
+
+    def test_a_background_wait_s_time_and_what_it_needs(self):
+        s = browser._wait_spec({"until": [{"js": "x.done"}], "background": True}, alone=True)
+        self.assertEqual((s["background"], s["seconds"]), (True, browser.WAIT_AWAY))
+        s = browser._wait_spec({"text": "ok", "background": True, "seconds": 10 ** 6}, alone=True)
+        self.assertEqual(s["seconds"], browser.WAIT_AWAY_MOST)
+        self.assertEqual(browser._wait_spec({"text": "ok", "seconds": 10 ** 6}, alone=True)["seconds"], browser.WAIT_MOST)
+        self.assertTrue(browser._wait_spec({"text": "ok", "background": "true"}, alone=False)["background"])
+        for raw in ({"background": True, "seconds": 5}, {"stalled": 30}, {"fail_if": [{"js": "a.b"}]}):
+            with self.subTest(raw=raw), self.assertRaisesRegex(browser.BrowserError, "names nothing to wait for"):
+                browser._wait_spec(raw, alone=True)
+
+    def test_fail_if_stalled_and_notify(self):
+        s = browser._wait_spec({"until": [{"js": "a.b"}], "fail_if": [{"js": "document.body.innerText.includes('Error')"}],
+                                "stalled": 40}, alone=True)
+        self.assertEqual((s["fail_if"], s["stalled"], s["notify"]),
+                         ([{"js": "document.body.innerText.includes('Error')"}], {"seconds": 40.0}, None))
+        s = browser._wait_spec({"until": [{"js": "a.b"}], "stalled": {"seconds": 1, "ref": "[e7]"}}, alone=True)
+        self.assertEqual(s["stalled"], {"seconds": browser.STALLED_LEAST, "ref": "e7"})
+        s = browser._wait_spec({"until": [{"js": "a.b"}], "background": True, "notify": json.dumps(
+            {"every": 5, "on": ["navigated", "user"], "milestones": [{"js": "c.d"}]})}, alone=True)
+        self.assertEqual(s["notify"], {"every": browser.NOTIFY_LEAST, "on": ["navigated", "user"],
+                                       "milestones": [{"js": "c.d"}]})
+        for raw, says in (({"fail_if": [{"js": "true"}]}, "fail_if 1 (true) is the same whatever the page shows"),
+                          ({"fail_if": [{"js": "el.hidden"}]}, "fail_if 1 uses `el` but gives no `ref`"),
+                          ({"stalled": "soon"}, "`stalled` is the seconds"),
+                          ({"notify": {"every": 60}}, "`notify` needs `background: true`"),
+                          ({"background": True, "notify": {"on": ["scrolled"]}}, '"scrolled" is not one of'),
+                          ({"background": True, "notify": {"on": []}}, "`notify` names nothing to tell")):
+            with self.subTest(raw=raw), self.assertRaisesRegex(browser.BrowserError, re.escape(says)):
+                browser._wait_spec({"until": [{"js": "a.b"}], **raw}, alone=True)
+
+
+class WatchesTableTest(Home):
+    """The watches' table, from before background waits: given their columns as it is opened, its watches kept."""
+
+    def test_a_table_from_before_gets_the_new_columns_and_its_watches_load(self):
+        key = "0123456789abcdef"
+        conn = sqlite3.connect(browser.db_path())
+        conn.execute("CREATE TABLE watches (key TEXT NOT NULL, id TEXT NOT NULL, channel TEXT NOT NULL, checks TEXT NOT "
+                     "NULL, says TEXT NOT NULL, tab INTEGER NOT NULL DEFAULT 0, set_at REAL NOT NULL, until REAL NOT NULL, "
+                     "PRIMARY KEY (key, id))")
+        conn.execute("INSERT INTO watches VALUES (?, 'w1', 'c1', ?, 'you tick it', 0, ?, ?)",
+                     (key, json.dumps([{"js": "x.checked"}]), time.time(), time.time() + 600))
+        conn.commit()
+        conn.close()
+        bs = self.browsers()
+        self.addCleanup(bs.close)
+        self.assertEqual(bs.watches_of(key), [{"id": "w1", "kind": "watch", "says": "you tick it", "tab": 1}])
+        self.assertEqual(bs.watches[key]["w1"]["spec"],
+                         {"until": [{"js": "x.checked"}], "text": "", "loaded": False, "idle": False})
 
 
 @unittest.skipUnless(browser.available(), "no Chrome here")

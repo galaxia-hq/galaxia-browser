@@ -4,13 +4,17 @@
 core.py does (module doc there):
 
     instances    an instance is a Browser: its key the instance's id, its folder the agent's; asleep with its task
-    tools        core's TOOLS, each call run by its Browsers on the instance's Browser
+    tools        core's TOOLS, each call run by its Browsers on the instance's Browser -- and, where the SDK gives its
+                 caller `cancelled` (an Event set once the platform cancels the call), what the call waits on ended
+                 then (core's `_wait`)
     its agents   told what the user did there (`here.agents.tell`: the stream "Browser", said by "the user"); each
                  one's messages from the user followed (`events.on`, from its latest when it is first seen): the next
                  one puts away what the user picked and lifts a stop (`Browser.sent`) -- looked for before a tool runs
                  too, so the call that answers it never finds the stop still there; and the agent that set a watch
-                 (core's `watch`) told once the page shows what it waits for -- a note of kind watch_met, which
-                 wakes it (Galaxia 1.12: `noted`) -- or that it ended unmet
+                 or a background wait (core's `watch`, `wait`'s `background`) told once the page shows what it
+                 waits for -- a note of kind watch_met, which wakes it (Galaxia 1.12: `noted`) -- and as its
+                 `notify` asks while it runs (wait_note), or that it failed or ended unmet (wait_unmet, waking it;
+                 watch_ended, after the user's Esc, its task or agent closed, not)
     settings     which Chrome, whose, and whether as video (app.toml's [[settings]]: chrome, profile, video), given
                  core at the start and as the user changes them (`core.use`)
     the desktop  app's link (`native.on_link`): the Chrome the Browsers' pages are in from then on (core's AppCdp)
@@ -30,7 +34,8 @@ Its panel's requests (its galaxia.request and galaxia.stream):
                                                -- and its bytes raw, never base64
     GET  config                                the Browser's key, folder and group
     POST input {events}, nav {url | action}, open {url}, resize {width, height, dpr}, hover {x, y}, mode {mode},
-         unwatch {id} (a watch the agent set, `core.Browsers._watch`, cancelled by the user: its agent told so),
+         unwatch {id} (a background wait or watch the agent set, `core.Browsers._away`, cancelled by the user: its
+         agent told so, and woken),
          pick {x, y | box}, unpick {id}, dialog {accept, text}, copy {cut}, choose {n, index, value}, find {q, back,
          again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {n}, tab {action, index, url, to, muted,
          step}, stop, watch {page, visible}, where {i}, download {action: reveal | cancel {n} | folder | seen | clear}
@@ -207,7 +212,9 @@ def setup(galaxia) -> "core.Browsers":
         def run(here, args, caller):
             keep(here)
             caught_up(here)
-            return browsers.call(here.instance.id, name, args, getattr(caller, "channel", None))
+            cancelled = getattr(caller, "cancelled", None)   # (an SDK that gives it: the platform cancelled the call)
+            return browsers.call(here.instance.id, name, args, getattr(caller, "channel", None),
+                                 **({"cancelled": cancelled} if cancelled is not None else {}))
         return run
     for t in core.TOOLS:
         galaxia.tools.handle(t["name"], tool(t["name"]))

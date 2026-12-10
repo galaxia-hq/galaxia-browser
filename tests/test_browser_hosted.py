@@ -151,6 +151,7 @@ class AppTest(Faked):
         self.assertEqual((bs.open_agent(i.id, "c1"), bs.open_agent(i.id, "c2")), (True, False))
         kinds = {m.kind: m for m in load(APP).messages}
         self.assertTrue(kinds["watch_met"].wakes and not kinds["watch_ended"].wakes and not kinds["did"].wakes)
+        self.assertTrue(kinds["wait_unmet"].wakes and kinds["wait_note"].wakes)   # a background wait's or watch's
         self.assertTrue(load(APP).capabilities.message_agents)
 
     def test_its_agents_next_message_puts_the_picks_away_and_lifts_a_stop(self):
@@ -190,7 +191,7 @@ class AppTest(Faked):
         b = bs.get(i.id)
         b.halt.set()                                           # the user's Esc
         halted = []
-        with mock.patch.object(bs, "call", lambda key, name, args, channel=None: halted.append(bs.get(key).halt.is_set()) or {}):
+        with mock.patch.object(bs, "call", lambda key, name, args, channel=None, **more: halted.append(bs.get(key).halt.is_set()) or {}):
             fake.tool(i, "snapshot", {}, caller="c1")
             self.assertEqual(halted, [True])                   # no message since
             fake.end_subscriptions()                           # its follower's stream ended: subscribed again later

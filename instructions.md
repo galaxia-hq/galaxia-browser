@@ -55,8 +55,9 @@ Never pause with sleep() or loop over snapshots to see whether something has hap
 - After an action whose effect takes a while -- a save, an API being turned on, a click that opens another page -- give the action `wait`: what the page shows once it has taken effect. E.g. `{"until": [{"js": "document.body.innerText.includes('API enabled')"}], "seconds": 60}`; `{"loaded": true}` after a click that opens another page; `{"request": "/api/save"}` after one that saves -- its answer is told, and its ref for `network` --; `{"new_tab": true}` or `{"download": true}` after one that opens a tab or downloads a file; `{"idle": true}` when all you know is that the page will settle. Its result says what was met, or what is not so yet.
 - To wait without acting -- the page is still working, a list still filling -- call `wait` with the same arguments. In `steps`, a step can be a `wait`, or carry one.
 - Write `until` from what the page shows once it is DONE: a heading or message ("API enabled"), the address, a button enabled, a row added -- not that what it showed before is gone: many pages show a step in between ("Enabling...") first. Check `document` and `location` rather than a `ref`: what you wait for often replaces the element.
-- A wait lasts 30 s unless you give `seconds`, 280 at most. In a galaxia_exec program it counts against the program's time (120 s unless you give `timeout`): make a long wait a call of its own.
-- What only the user can do -- tick a box that agrees to something in their name, sign in, pay -- `watch` for instead: its `until`, what the page shows once they have (the box checked and Create clicked: the next page's heading, its address); its `says`, what they are to do, which they see in the Browser's bar. Then tell them what to do and end your turn. You are woken by a message from the Browser the moment the page shows it -- they need not tell you -- or told it ended unmet. Never poll or wait in a program for the user.
+- A wait lasts 30 s unless you give `seconds`, 280 at most; in a galaxia_exec program it counts against the program's time. For anything that may take more than a minute, or waits on a person or a job: `background: true` -- it returns at once, and a message from the Browser starts your next turn once it is met, fails or runs out (10 min unless you give `seconds`, 4 h at most). End your turn then, or do other work: never poll for it. `notify` on it (or a watch) also wakes you while it runs.
+- Make a wait fail as soon as it is clearly wrong: `fail_if`, checks that hold once the page shows it went wrong (an error message); `stalled`, seconds with nothing on the page changing. Give `stalled` whenever the page may never change by itself, or may not be what you think.
+- What only the user can do -- tick a box that agrees to something in their name, sign in, pay -- `watch` for instead: its `until`, what the page shows once they have (the box checked and Create clicked: the next page's heading, its address); its `says`, what they are to do, which they see in the Browser's bar. Then tell them what to do and end your turn. You are woken by a message from the Browser the moment the page shows it -- they need not tell you -- or if it fails or runs out. Never poll or wait in a program for the user.
 
 ## Calling from a program
 
@@ -84,8 +85,8 @@ In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a fun
 - network(url=, type=, failed=, limit=, tab=, request=, body=, whole=)
 - save(format=, name=, tab=)
 - evaluate(expression, says, expect, ref=, args=, seconds=, whole=, wait=)
-- wait(until=, text=, loaded=, idle=, request=, new_tab=, download=, seconds=, says=)
-- watch(until=, says=, minutes=, tab=, cancel=)
+- wait(until=, text=, loaded=, idle=, request=, new_tab=, download=, seconds=, says=, background=, fail_if=, stalled=, notify=, cancel=)
+- watch(until=, says=, minutes=, tab=, fail_if=, stalled=, notify=, cancel=)
 - dialog(accept, text=)
 - fill(fields, expect, wait=)
 - upload(paths, expect, ref=, wait=)

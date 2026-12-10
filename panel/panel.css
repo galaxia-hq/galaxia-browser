@@ -309,6 +309,7 @@ body { background: var(--surface); color: var(--ink); font: 13px/1.4 system-ui, 
   background: color-mix(in srgb, #D97706 9%, var(--surface)); font-size: 12.5px; }
 .bw-waits .wt { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .bw-waits .lbl { flex: none; font-weight: 600; color: #B45309; }
+.bw-waits .ag .lbl { font-weight: 500; color: var(--muted); }   /* the agent's own wait: nothing asked of the user */
 .bw-waits .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .bw-waits .tb { flex: none; color: var(--muted); font-size: 11.5px; }
 .bw-waits button { flex: none; margin-left: auto; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 6px;

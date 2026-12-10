@@ -52,10 +52,27 @@ shape = "notice"
 line = "{says}"
 wakes = true
 
+# Ended by the user's Esc, its task or its agent closed: a note it reads at its next call, never waking it.
 [[messages]]
 kind = "watch_ended"
 shape = "notice"
 line = "No longer waiting: {says} ({why})"
+
+# (1.12) A background wait (`wait`'s `background`) or a watch that failed (`fail_if`), stalled (`stalled`), ran out, lost
+# its tab or was dropped by the user's x: it starts its agent's next turn, as it waits on it, its turn over. Met, it is
+# watch_met's.
+[[messages]]
+kind = "wait_unmet"
+shape = "notice"
+line = "Not met: {says} ({why})"
+wakes = true
+
+# (1.12) What a background wait or watch tells while it runs, as its `notify` asks: wakes its agent.
+[[messages]]
+kind = "wait_note"
+shape = "notice"
+line = "{what}"
+wakes = true
 
 [backend]
 command = ["python", "-m", "galaxia_browser.backend"]

@@ -575,11 +575,12 @@ test("in the desktop app the downloads list covers the native page -- its still 
   await expect.poll(async () => (await last())?.covered).toBe(false);
 });
 
-test("what the agent waits for the user to do is said under the bar, which tab, and the x stops it", async ({ page }) => {
+test("what the agent waits for the user to do, or the page to show, is said under the bar, which tab, and the x stops it", async ({ page }) => {
   await browserActors(page);
   const waits = [
-    { id: "w1", says: "you tick I agree and click Create", tab: 1 },
-    { id: "w2", says: "you sign in", tab: 2 },
+    { id: "w1", kind: "watch", says: "you tick I agree and click Create", tab: 1 },
+    { id: "w2", kind: "watch", says: "you sign in", tab: 2 },
+    { id: "w3", kind: "wait", says: "the API to be enabled", tab: 1 }, // the agent's background wait: nothing asked of the user
   ];
   await answer(page, "stream", (route) =>
     route.fulfill(screen(events([{ actions: [], watches: waits }], "", 60000))),
@@ -591,12 +592,14 @@ test("what the agent waits for the user to do is said under the bar, which tab, 
   });
   await openOwn(page);
   const rows = panel(page).locator(".bw-waits .wt");
-  await expect(rows).toHaveCount(2);
+  await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toHaveText(/Waiting for you:\s*you tick I agree and click Create/);
   await expect(rows.nth(0).locator(".tb")).toHaveCount(0); // its tab is the one shown
   await expect(rows.nth(1).locator(".tb")).toHaveText("tab 2");
+  await expect(rows.nth(2)).toHaveText(/Agent waits for:\s*the API to be enabled/);
   await rows.nth(1).getByRole("button", { name: "Stop waiting: you sign in" }).click();
-  await expect.poll(() => asked).toEqual(["w2"]);
+  await rows.nth(2).getByRole("button", { name: "Stop waiting: the API to be enabled" }).click();
+  await expect.poll(() => asked).toEqual(["w2", "w3"]);
 });
 
 test("with no watch set, nothing is said under the bar", async ({ page }) => {

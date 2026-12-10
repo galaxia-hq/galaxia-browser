@@ -1290,20 +1290,22 @@
     if (NATIVE) post("find", { q: "" }).catch(() => {});   // the native page's own find ended, its marks gone
     b.stage.focus({ preventScroll: true });
   }
-  // What the agent waits for the user to do (its watches, core.py's `Browsers._watch`), under the bar, over the page --
-  // in every view of the Browser, as its Chrome is kept running while one is set: each with an x that cancels it (the
-  // agent told). One on a tab not shown says which.
+  // What the agent waits for the user to do (its watches, core.py's `Browsers._watch`), or the page to show (its
+  // background waits), under the bar, over the page -- in every view of the Browser, as its Chrome is kept running while
+  // one is set: each with an x that cancels it (the agent told, and woken). One on a tab not shown says which.
   function bwWaits(b) {
     const st = b.state || {};
     const waits = st.watches || [];
-    const sig = signature(waits.map((w) => [w.id, w.says, w.tab, w.tab === (st.active || 0) + 1]));
+    const sig = signature(waits.map((w) => [w.id, w.kind, w.says, w.tab, w.tab === (st.active || 0) + 1]));
     if (b.waits.dataset.sig === sig) return;
     b.waits.dataset.sig = sig;
     b.waits.hidden = !waits.length;
-    b.waits.replaceChildren(...waits.map((w) => el("div", { class: "wt", title: `The agent set ${w.id}: it goes on by itself once the page shows it is done` },
-      el("span", { class: "lbl", text: "Waiting for you:" }), el("span", { class: "nm", text: w.says }),
+    b.waits.replaceChildren(...waits.map((w) => el("div", { class: w.kind === "wait" ? "wt ag" : "wt", title: w.kind === "wait"
+        ? `The agent set ${w.id}: it goes on by itself once the page shows it, or is told it didn't`
+        : `The agent set ${w.id}: it goes on by itself once the page shows it is done` },
+      el("span", { class: "lbl", text: w.kind === "wait" ? "Agent waits for:" : "Waiting for you:" }), el("span", { class: "nm", text: w.says }),
       w.tab === (st.active || 0) + 1 ? null : el("span", { class: "tb", text: `tab ${w.tab}` }),
-      el("button", { type: "button", "aria-label": `Stop waiting: ${w.says}`, title: "Stop waiting (the agent is told)", text: "×",
+      el("button", { type: "button", "aria-label": `Stop waiting: ${w.says}`, title: "Stop waiting (the agent is told, and goes on)", text: "×",
         onclick: () => post("unwatch", { id: w.id }).catch(bwSay(b)) }))));
   }
   // What the Browser asks the user (core.py's `Browsers._ask`): whether agents of its group may use a site -- the agent

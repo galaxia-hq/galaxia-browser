@@ -3391,12 +3391,19 @@ class FindTest(ChromeBase):
         self.assertEqual(self.page_says(), "Delete Invoice #4412")
         said = self.text("find", role="textbox")
         self.assertRegex(said, r'^1 element \(textbox\) on the page .*\n- textbox "Search" \[e\d+\]$')
-        said = self.text("find", text="#4411")              # its own words: the element they are in
-        self.assertRegex(said, r'\n- listitem \[e\d+\] \(level=1\): "Invoice #4411"$')
+        said = self.text("find", text="#4411")              # its own words: the element they are in -- and what it
+        self.assertRegex(said, r'\n- listitem \[e\d+\] \(level=1\): "Invoice #4411"(\n  - ListMarker .*)?\n  - button "Open" \[e\d+\]\n' # holds,
+                               r'  - button "Delete" \[(e\d+)\]$')                                        # its refs
+        delete = re.search(r'button "Delete" \[(e\d+)\]$', said).group(1)
+        self.text("click", ref=delete)
+        self.assertEqual(self.page_says(), "Delete Invoice #4411")
         said = self.text("find", text="open", role="button")
         self.assertEqual(said.count('- button "Open"'), 2)
         self.assertEqual(self.text("find", text="button"), 'No element holding "button" on the page "Invoices" — '
                          f'file://{os.path.join(self.root, "rows.html")}.')   # (a role's word is not its words)
+        with mock.patch.object(browser, "FOUND_INSIDE", 1):
+            said = self.text("find", role="list")         # (what it holds, cut)
+        self.assertRegex(said, r'\n- list \[e\d+\]\n  - listitem \[e\d+\] \(level=1\)\n +…$')
         with mock.patch.object(browser, "FOUND_MOST", 1):
             said = self.text("find", role="button")
         self.assertIn("4 elements (button)", said)

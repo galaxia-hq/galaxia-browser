@@ -180,6 +180,7 @@ ZOOM_MOST = 4.0             # the most a screenshot's region is enlarged, its pi
 ZOOM_TO = 1200              # ... by default, to about so many pixels along its longer side
 TEXT_PART = 200             # the least characters of a page's one main part (article, main) for `text` to give it alone
 FOUND_MOST = 20             # the most elements `find` gives
+FOUND_INSIDE = 8            # ... and the most lines of what each holds (a row's buttons), as a snapshot would show them
 MAX_SNAPSHOT = 40_000       # the most characters of a snapshot
 MAX_EVAL = 20_000           # the most characters of an evaluation's result
 MAX_WHOLE = 10_000_000      # ... and with `whole`: a page's HTML whole, for a program, which keeps it (not a model)
@@ -5123,8 +5124,8 @@ TOOLS = [
           "it by, and the page's address, title and tabs. With `ref`: that element's part of the page only.",
           {"ref": {"type": "string", "description": "only this element and what is inside it"}}),
     _tool("find", "The elements of the page whose words -- shown, or their name -- hold `text` (case aside), and/or whose "
-          "role is `role`: each with its ref and the row or section it is in, instead of a whole snapshot. "
-          f"{FOUND_MOST} at most.",
+          "role is `role`: each with its ref, what it holds (a row's buttons) and the row or section it is in, instead "
+          f"of a whole snapshot. {FOUND_MOST} at most.",
           {"text": {"type": "string"},
            "role": {"type": "string", "description": "button, link, textbox, checkbox, row, heading, ... as a snapshot "
                                                      "names them"}}),
@@ -7447,9 +7448,28 @@ class Browsers:
                         return f" -- in {named} {first[p]} {ref}"
                 p = by_key[p][2]
             return ""
+        index = {e[0]: i for i, e in enumerate(entries)}
+        seen = set()
+
+        def inside(k: str) -> List[str]:
+            """What the element holds, as the snapshot's lines under it -- a row's buttons, a card's links: their refs
+            to act on -- FOUND_INSIDE at most; but the words it was found by, said already."""
+            i, out = index[k], []
+            for k2, d2, t2, _ in entries[i + 1:]:
+                if d2 <= entries[i][1]:
+                    break
+                if k in words and t2 == f"- text: {words[k]}":
+                    continue
+                if len(out) == FOUND_INSIDE:
+                    out.append("  " * (d2 - entries[i][1]) + "…")
+                    break
+                out.append("  " * (d2 - entries[i][1]) + _bare(t2))
+                seen.add(k2)
+            return out
         shown = hits[:FOUND_MOST]
-        lines = [_bare(by_key[k][1]) + (f": {words[k]}" if k in words else "") + within(k) for k in shown]
-        seen = {k for k in shown} | {by_key[k][2] for k in shown if by_key[k][2] in by_key}
+        lines = [x for k in shown for x in [_bare(by_key[k][1]) + (f": {words[k]}" if k in words else "") + within(k),
+                                            *inside(k)]]
+        seen |= {k for k in shown} | {by_key[k][2] for k in shown if by_key[k][2] in by_key}
         self._saw(b, tab, [e for e in entries if e[0] in seen], whole=False)
         more = f"\n… and {len(hits) - len(shown)} more: give more of their words, or a role" if len(hits) > len(shown) else ""
         return _result(f"{len(hits)} element{'s' if len(hits) != 1 else ''} ({what}) on the page "

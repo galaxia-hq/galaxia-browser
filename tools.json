@@ -15,7 +15,7 @@
  },
  {
   "name": "find",
-  "description": "The elements of the page whose words -- shown, or their name -- hold `text` (case aside), and/or whose role is `role`: each with its ref and the row or section it is in, instead of a whole snapshot. 20 at most.",
+  "description": "The elements of the page whose words -- shown, or their name -- hold `text` (case aside), and/or whose role is `role`: each with its ref, what it holds (a row's buttons) and the row or section it is in, instead of a whole snapshot. 20 at most.",
   "input_schema": {
    "type": "object",
    "properties": {

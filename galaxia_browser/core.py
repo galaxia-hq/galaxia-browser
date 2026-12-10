@@ -5034,16 +5034,26 @@ EXPECT_EL_JS = "function () { globalThis.__agExpectEl = this; }"
 #: kept from the first check on -- so that once an action is done it is known when the page settled (`_settle`), and
 #: whether a script changed anything (`_t_evaluate`). Its elements, their text, and the attributes that change what
 #: they are or show; not style, which animations change all the time.
-QUIET_ON_JS = r"""if (!globalThis.__agQuiet) { const q = globalThis.__agQuiet = {at: performance.now(), n: 0};
-  new MutationObserver(() => { q.at = performance.now(); q.n++; }).observe(document, {subtree: true, childList: true,
-    characterData: true, attributes: true, attributeFilter: ['class', 'hidden', 'disabled', 'open', 'value', 'checked',
-    'selected', 'aria-expanded', 'aria-selected', 'aria-checked', 'aria-pressed', 'aria-hidden', 'aria-disabled',
-    'aria-busy']}); }"""
+QUIET_WATCHED = ("{subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', "
+                 "'hidden', 'disabled', 'open', 'value', 'checked', 'selected', 'aria-expanded', 'aria-selected', "
+                 "'aria-checked', 'aria-pressed', 'aria-hidden', 'aria-disabled', 'aria-busy']}")
+QUIET_ON_JS = (r"""if (!globalThis.__agQuiet) { const q = globalThis.__agQuiet = {at: performance.now(), n: 0};
+  new MutationObserver(() => { q.at = performance.now(); q.n++; }).observe(document, """ + QUIET_WATCHED + "); }")
 #: {quiet: ms since the page's elements last changed, n: changes so far} (QUIET_ON_JS).
 QUIET_JS = "(() => { " + QUIET_ON_JS + " const q = globalThis.__agQuiet; return {quiet: performance.now() - q.at, n: q.n}; })()"
 #: What shows whether the page changed (`Browsers._sig`: `stalled`, `notify`): [its document (an id the checks' world
 #: gives it: a new document's world is a new one), its elements' changes so far (QUIET_ON_JS), its address, its title].
 SIG_JS = ("(() => { " + QUIET_ON_JS + " const q = globalThis.__agQuiet; q.id = q.id || Math.random().toString(36).slice(2);"
+          # (2026-12-10) its frames of its own site too, FRAMES_DEEP deep: each document watched once it is seen (a new one
+          # -- a frame gone to another page -- a change), its changes counted with the page's: a course's slide playing in
+          # a frame is the page changing. Another site's frames: their own (`Browsers._sig`).
+          " const seen = globalThis.__agQuietDocs || (globalThis.__agQuietDocs = new WeakSet());"
+          " const look = (doc, deep) => { for (const f of doc.querySelectorAll('iframe, frame')) { let d = null;"
+          " try { d = f.contentDocument; } catch (e) {} if (!d || !d.documentElement) continue;"
+          " if (!seen.has(d)) { seen.add(d); q.n++; q.at = performance.now();"
+          " new MutationObserver(() => { q.at = performance.now(); q.n++; }).observe(d, " + QUIET_WATCHED + "); }"
+          f" if (deep < {FRAMES_DEEP}) look(d, deep + 1); }} }};"
+          " look(document, 1);"
           " return [q.id, q.n, location.href, document.title]; })()")
 #: ... of one element (`stalled`'s `ref`), run on it in the checks' world: [its changes since it was first looked at --
 #: its descendants, its text, any attribute (a progress bar's style too) --, the length of its text].
@@ -8562,7 +8572,14 @@ class Browsers:
             page = self._in_world(cdp, b, tab, None, expression=SIG_JS)
             return ("gone", *page) if isinstance(page, list) else None
         got = self._in_world(cdp, b, tab, None, expression=SIG_JS)
-        return tuple(got) if isinstance(got, list) else None
+        if not isinstance(got, list):
+            return None
+        # (2026-12-10) its frames of other sites, each in Chrome's process of its own (`Tab.frames`): their changes
+        # counted with the page's, and each one's document said, so one going to another page is a change too
+        frames = [self._in_world(cdp, b, FrameTab(tab, fid, sid, None), None, expression=SIG_JS)
+                  for fid, sid in sorted(getattr(tab, "frames", {}).items())]
+        frames = [f for f in frames if isinstance(f, list)]
+        return (got[0], got[1] + sum(int(f[1] or 0) for f in frames), got[2], got[3], tuple(str(f[0]) for f in frames))
 
     def _in_world(self, cdp: Cdp, b: Browser, tab: Tab, node: Optional[int], expression: str = "",
                   function: str = "") -> Any:

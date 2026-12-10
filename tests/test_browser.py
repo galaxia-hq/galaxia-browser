@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 import urllib.error
 import urllib.request
 from unittest import mock
@@ -1782,6 +1783,28 @@ class WaitTest(EnableBase):
             got = self.call("wait", until=never, seconds=10, stalled={"seconds": 1, "ref": self.enable})
             self.assertTrue(self.said(got).startswith(f"Not met: nothing changed in {self.enable} for 1 s (its check)"),
                             self.said(got))
+
+    def test_stalled_counts_what_changes_in_the_page_s_frames(self):
+        """(2026-12-10) A course player: its slide plays in a frame -- its own site's, or another's -- while the page
+        around it stays still. Not stalled while the frame changes; stalled once it stops, `stalled` seconds after."""
+        port = urllib.parse.urlparse(self.b.tab().url).port
+        self.write("slide.html", "<p id=t>0</p><script>addEventListener('message', () => { let n = 0; const k = "
+                                 "setInterval(() => { t.textContent = ++n; if (n >= 15) clearInterval(k); }, 150); });"
+                                 "</script>")                      # (it plays 2.25 s, once the page around it says go)
+        never = [{"js": "document.title === 'never'"}]
+        for frame in ("slide.html", f"http://127.0.0.1:{port}/slide.html"):
+            with self.subTest(frame=frame):
+                self.write("player.html", f"<title>Course</title><h1>Course</h1><iframe src=\"{frame}\"></iframe>")
+                self.text("navigate", url=f"http://localhost:{port}/player.html?{len(frame)}")
+                with mock.patch.object(browser, "STALLED_LEAST", 0.5):
+                    self.js("document.querySelector('iframe').contentWindow.postMessage('go', '*')")
+                    begun = time.time()
+                    got = self.call("wait", until=never, seconds=12, stalled=1)
+                took = time.time() - begun
+                said = self.said(got)
+                self.assertTrue(said.startswith("Not met: nothing changed on the page for 1 s"), said)
+                self.assertGreater(took, 2.3, "stalled while the frame still changed")   # (2.25 s of it, then 1 s)
+                self.assertLess(took, 7)
 
     def test_notify_needs_a_background_wait(self):
         got = self.call("wait", until=[{"js": "out.textContent === 'never'"}], notify={"every": 60})

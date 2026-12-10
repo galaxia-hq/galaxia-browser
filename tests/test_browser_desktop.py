@@ -162,6 +162,18 @@ class AppModeTest(AppHome):
         made = [p for m, p, _ in app.sent if m == "Target.createTarget"]
         self.assertEqual(made, [{"url": "about:blank", "width": 900, "height": 600}])
 
+    def test_a_browser_closed_for_good_closes_its_pages_and_ends_its_panels_streams(self):
+        # (its instance closed, not put to sleep: none of its pages left running out of sight in the app)
+        app = FakeApp(self.bs.chrome)
+        self.b.saved = [{"url": "http://example.test/a", "title": "A"}]
+        viewer = self.b.join(native=True)
+        self.assertTrue(until(lambda: self.b.tabs and "Page.navigate" in app.methods("S-T1")))
+        self.bs.remove(self.key)
+        self.assertTrue(until(lambda: ("Target.closeTarget", {"targetId": "T1"}, None) in app.sent))
+        self.assertNotIn(self.key, self.bs.open)
+        self.assertTrue(viewer.closed)
+        self.assertEqual(self.bs.row(self.key)["key"], self.key)       # (its row kept)
+
 
 class OverThePageTest(AppHome):
     """What the platform draws over the screen elsewhere, in the app's page (CUES_JS); Pick by Chrome's inspector;
@@ -409,6 +421,37 @@ class LinkRouteTest(ScratchHomeBase):
                 break
             time.sleep(0.2)
         self.assertIn("paused while the ag app is closed", json.dumps(later))
+
+    def test_a_browser_closed_closes_its_pages_in_the_app(self):
+        # (closed for good -- removed, not put to sleep -- it leaves no page of its own running out of sight there,
+        # holding its connections)
+        app = Socket(self.port)
+        self.addCleanup(app.close)
+        app.say(self.d.desktop_token())
+        self.assertTrue(until(lambda: os.path.exists(self.marker)))
+        inst = self.d.open("browser", "g", self.root)
+        app.sock.settimeout(0.5)
+        pages, closed, got = {}, [], []
+
+        def serve(done, wait: float) -> None:
+            end = time.time() + wait
+            while not done() and time.time() < end:
+                try:
+                    m = app.next()
+                except (socket.timeout, TimeoutError):
+                    continue
+                if m["method"] == "Target.closeTarget":
+                    closed.append((m.get("params") or {}).get("targetId"))
+                if "id" in m:
+                    app.say(json.dumps({"id": m["id"], "result": answered(pages, m["method"], m.get("params") or {}),
+                                        "app": "browser", **({"sessionId": m["sessionId"]} if m.get("sessionId") else {})}))
+        threading.Thread(target=self.tool, args=(inst, "tabs", {"action": "list"}, got), daemon=True).start()
+        serve(lambda: got, 20)
+        self.assertEqual(list(pages), ["T1"])
+        with self.d.system() as s:
+            s.value("apps.close", {"group": "g", "id": inst.id})
+        serve(lambda: closed, 10)
+        self.assertEqual(closed, ["T1"])
 
 
 if __name__ == "__main__":

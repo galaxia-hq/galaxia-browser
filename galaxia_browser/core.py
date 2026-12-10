@@ -5287,6 +5287,21 @@ class Browsers:
         self.closed = True                               # (its watches kept in its table: looked at again on its start)
         self.chrome.close()
 
+    def remove(self, key: str) -> None:
+        """Browser `key` closed for good -- its instance closed by the user, or its group gone (backend.py's `closed`),
+        not put to sleep: its watches end, and its tabs' pages are closed in the Chrome (the ag app's included), none
+        left running out of sight, holding what it held; and it is let go of. Its row is kept, its tabs with it."""
+        self.unwatch_all(key, "its Browser was closed")
+        with self.lock:
+            b = self.open.pop(key, None)
+        if b is None:
+            return
+        with b.lock:
+            viewers = list(b.viewers)
+        b.sleep()
+        for v in viewers:
+            b.leave(v)
+
     # -- which Browser
 
     def keep(self, key: str, root: str, gatherer: str) -> dict:

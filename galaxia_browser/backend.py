@@ -167,10 +167,12 @@ def setup(galaxia) -> "core.Browsers":
 
     @galaxia.instances.on_close
     def closed(here):
+        """Closed for good: its pages closed with it, none left running out of sight (core's `remove`)."""
         with lock:
             heres.pop(here.instance.id, None)
             looked.discard(here.instance.id)
         unfollow(here.instance.id)
+        browsers.remove(here.instance.id)
 
     @galaxia.instances.on_sleep
     def slept(here):

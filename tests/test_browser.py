@@ -3035,3 +3035,178 @@ class ImportLoginsTest(Home):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+POINTS = """<!doctype html><title>Points</title>
+<style>body{margin:0;font:14px sans-serif} .b{position:absolute}</style>
+<canvas id=c class=b width=300 height=150 style="left:20px;top:20px;border:1px solid"></canvas>
+<div id=card class=b role=button aria-label=Card draggable=true style="left:20px;top:200px;width:80px;height:30px;border:1px solid">Card</div>
+<div id=list class=b role=region aria-label="Done list" style="left:300px;top:200px;width:150px;height:60px;border:1px dashed">Done</div>
+<input id=r class=b type=range min=0 max=100 value=0 aria-label=Volume style="left:20px;top:300px;width:200px">
+<div id=box class=b style="left:20px;top:400px;width:200px;height:80px;overflow:auto"><div style="height:600px">tall</div></div>
+<p id=out class=b style="left:20px;top:520px"></p>
+<div class=b role=region aria-label=Far style="left:20px;top:2500px;width:100px;height:40px">far</div>
+<div style="height:3000px"></div>
+<script>
+const log = (s) => out.textContent += s + ' ';
+c.addEventListener('click', (e) => log(`canvas ${e.offsetX},${e.offsetY} x${e.detail}`));
+c.addEventListener('mouseover', () => log('over'));
+let pts = 0, down = 0;
+c.addEventListener('mousedown', () => { pts = 0; down = performance.now(); });
+c.addEventListener('mousemove', (e) => { if (e.buttons) pts++; });
+c.addEventListener('mouseup', () => log(`drawn ${pts} held ${Math.round((performance.now() - down) / 100) / 10}`));
+card.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'card-1'));
+list.addEventListener('dragover', (e) => e.preventDefault());
+list.addEventListener('drop', (e) => { e.preventDefault(); log('dropped ' + e.dataTransfer.getData('text/plain')); });
+r.addEventListener('change', () => log('range ' + r.value));
+document.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') log('down'); });
+</script>"""
+
+
+def png_size(data: str):
+    raw = base64.b64decode(data)
+    return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class PointsTest(ChromeBase):
+    """Where there is no element: `mouse` at a point of the page as shown, `drag` between elements and points, a
+    screenshot's region and scale, `text`, a key pressed again, a long press, and waits for a request, a tab, a
+    download."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("points.html", POINTS)
+        self.text("navigate", url="file://" + os.path.join(self.root, "points.html"))
+
+    def said(self, got: dict) -> str:
+        return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
+
+    def shot(self, **args) -> dict:
+        got = self.call("screenshot", **args)
+        self.assertFalse(got.get("isError"), got)
+        return got
+
+    def test_mouse_clicks_points_at_and_scrolls_at_a_point(self):
+        said = self.shot()["content"][0]["text"]
+        self.assertTrue(said.startswith("the page as shown, 1280 x 800 pixels: the points `mouse` and `drag` take"), said)
+        self.assertEqual(self.text("mouse", x=120, y=70, action="hover"), "The mouse is over canvas at (120, 70).")
+        said = self.text("mouse", x=120, y=70)
+        self.assertTrue(said.startswith("Clicked canvas at (120, 70)."), said)
+        self.assertIn("canvas 99,49 x1", self.page_says())
+        self.assertIn("over", self.page_says())
+        self.assertTrue(self.text("mouse", x=120, y=70, count=3).startswith("Triple-clicked canvas at (120, 70)."))
+        self.assertIn("x3", self.page_says())
+        said = self.text("mouse", x=100, y=440, action="scroll", amount=100)
+        self.assertTrue(said.startswith("Scrolled down at div \"tall\" at (100, 440)"), said)
+        self.assertEqual(self.js("[document.getElementById('box').scrollTop, scrollY]"), [100, 0])   # the box, not the page
+        for args, says in (({"x": 5000, "y": 5}, "(5000, 5) is not on the page as shown, 1280 x 800 pixels"),
+                           ({"x": "left", "y": 5}, "`x` and `y` are a point's pixels"),
+                           ({"x": 5, "y": 5, "action": "drag"}, "`action` is click, hover or scroll"),
+                           ({"x": 5, "y": 5, "count": 5}, "`count` is a whole number from 1 to 3")):
+            got = self.call("mouse", **args)
+            self.assertTrue(got.get("isError"), args)
+            self.assertIn(says, self.said(got))
+        said = self.text("mouse", x=55, y=215)           # what is there, named
+        self.assertTrue(said.startswith('Clicked button "Card" at (55, 215).'), said)
+
+    def test_a_point_is_refused_once_the_page_scrolled_since_it_was_looked_at(self):
+        self.shot()
+        self.text("scroll", direction="down", amount=300)
+        got = self.call("mouse", x=120, y=70)
+        self.assertTrue(got.get("isError"))
+        self.assertIn("the page scrolled (by +0, +300) since you last looked at it in pixels", self.said(got))
+        self.assertNotIn("canvas", self.page_says())
+        self.shot()                                      # looked at again: its points are of now
+        self.assertFalse(self.call("mouse", x=60, y=230).get("isError"))
+        self.text("scroll", direction="up", amount=300)
+        self.text("evaluate", expression="document.getElementById('c').getBoundingClientRect().top")   # a script too
+        self.assertFalse(self.call("mouse", x=120, y=70).get("isError"))
+        self.assertIn("canvas 99,49", self.page_says())
+        self.text("navigate", url="file://" + os.path.join(self.root, "index.html"))
+        got = self.call("mouse", x=120, y=70)
+        self.assertIn("the page went to another page since you last looked at it", self.said(got))
+
+    def test_drag_drops_moves_a_slider_and_draws(self):
+        outline = self.text("snapshot")
+        card, done, volume = self.ref(outline, 'button "Card'), self.ref(outline, 'region "Done list'), \
+            self.ref(outline, 'slider "Volume')
+        said = self.text("drag", ref=card, to=done)
+        self.assertTrue(said.startswith(f'Dragged button "Card" [{card}] to region "Done list" [{done}].'), said)
+        self.assertIn("dropped card-1", self.page_says())
+        said = self.text("drag", ref=volume, to_x=170, to_y=308)
+        self.assertTrue(said.startswith(f'Dragged slider "Volume" [{volume}] to slider "Volume" at (170, 308).'), said)
+        self.assertGreater(int(re.search(r"range (\d+)", self.page_says()).group(1)), 60)
+        said = self.text("drag", x=40, y=40, path=[[100, 60], [200, 100]], to_x=280, to_y=130)
+        self.assertIn("through 2 points", said)
+        self.assertGreater(int(re.search(r"drawn (\d+)", self.page_says()).group(1)), 15)
+        far = self.ref(outline, 'region "Far')
+        got = self.call("drag", ref=card, to=far)
+        self.assertTrue(got.get("isError"))
+        self.assertIn(f'region "Far" [{far}] is out of view', self.said(got))
+        for args, says in (({"to": done}, "drag what?"), ({"ref": card}, "drag it where?"),
+                           ({"ref": card, "path": [[1, 2, 3]]}, "each point of `path` is [x, y]")):
+            got = self.call("drag", **args)
+            self.assertTrue(got.get("isError"), args)
+            self.assertIn(says, self.said(got))
+
+    def test_a_region_is_shown_larger_and_a_scale_smaller(self):
+        got = self.shot(region=[20, 20, 320, 170])
+        self.assertEqual(png_size(got["content"][1]["data"]), (1200, 600))        # 4 times, to about 1200 across
+        self.assertIn("the part (20, 20) to (320, 170) of the page as shown, 4 times its size: a point (px, py) of this "
+                      "picture is (20 + px / 4, 20 + py / 4) on the page", got["content"][0]["text"])
+        got = self.shot(scale=0.5)
+        self.assertEqual(png_size(got["content"][1]["data"]), (640, 400))
+        self.assertIn("this picture is 0.5 of its size", got["content"][0]["text"])
+        for args, says in (({"region": [5, 5, 5, 5]}, "`region` holds none of the page as shown"),
+                           ({"region": "top"}, "`region` is [x0, y0, x1, y1]"), ({"scale": 3}, "`scale` is a number")):
+            got = self.call("screenshot", **args)
+            self.assertTrue(got.get("isError"), args)
+            self.assertIn(says, self.said(got))
+
+    def test_text_reads_a_page_s_words_its_article_alone(self):
+        words = "The quick brown fox jumps over the lazy dog. " * 8
+        self.write("story.html", f"<!doctype html><title>Story</title><nav>Home About Contact</nav>"
+                                 f"<article><h1>A story</h1><p>{words}</p></article><footer>Footer words</footer>")
+        self.text("navigate", url="file://" + os.path.join(self.root, "story.html"))
+        said = self.text("text")
+        self.assertTrue(said.startswith('"Story" — file://'), said)
+        self.assertIn(": its article only (`whole: true` for the whole page)", said.split("\n")[0])
+        self.assertIn("A story\n\nThe quick brown fox", said)
+        self.assertNotIn("About", said)
+        said = self.text("text", whole=True)
+        self.assertIn("Home About Contact", said)
+        self.assertIn("Footer words", said)
+        self.assertNotIn("only", said.split("\n")[0])
+
+    def test_a_key_pressed_again_and_a_long_press(self):
+        self.shot()
+        said = self.text("mouse", x=120, y=70, hold=0.6)
+        self.assertTrue(said.startswith("Pressed and held canvas at (120, 70) for 0.6 s."), said)
+        self.assertRegex(self.page_says(), r"held 0\.[67]")
+        said = self.text("press", key="ArrowDown", repeat=5)
+        self.assertTrue(said.startswith("Pressed ArrowDown 5 times."), said)
+        self.assertEqual(self.page_says().split().count("down"), 5)
+        got = self.call("press", key="ArrowDown", repeat=500)
+        self.assertIn("`repeat` is a whole number from 1 to 100", self.said(got))
+
+    def test_waits_for_a_request_a_new_tab_and_a_download(self):
+        self.write("data.json", '{"ok": true}')
+        url = self.serve("w.html", "<!doctype html><title>Waits</title>"
+                                   "<button onclick=\"setTimeout(() => fetch('data.json'), 800)\">Save</button>"
+                                   "<a href=two.html target=_blank>Elsewhere</a>"
+                                   "<a download=hello.txt href=\"data:text/plain,hi\">Download</a>")
+        self.text("navigate", url=url)
+        begun = time.time()
+        said = self.said(self.call("click", ref='button "Save"', wait={"request": "data.json", "seconds": 10}))
+        self.assertGreater(time.time() - begun, 0.7)
+        self.assertRegex(said, r"Then met after \d+\.\d s: a request to \"data\.json\" to finish\. GET "
+                               r"http://localhost:\d+/data\.json \[r\d+\]: 200\.")
+        said = self.said(self.call("click", ref='link "Elsewhere"', wait={"new_tab": True}))
+        self.assertRegex(said, r"a new tab to open\. tab 2 opened: .*/two\.html")
+        self.text("tabs", action="switch", index=1, expect=[{"tab": 1, "js": "document.title === 'Waits'"}])
+        said = self.said(self.call("click", ref='link "Download"', wait={"download": True}))
+        self.assertRegex(said, r"a download to end\. \"hello\.txt\" finished, saved to .*hello")
+        got = self.call("wait", request="never.json", seconds=0.3)
+        self.assertTrue(got.get("isError"))
+        self.assertIn('no request to an address holding "never.json" yet', self.said(got))

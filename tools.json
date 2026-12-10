@@ -14,8 +14,21 @@
   "handled_by": "backend"
  },
  {
+  "name": "text",
+  "description": "The page's words as it reads, without its outline: its main part (an article, a <main>) if it has one, else the whole page; `whole`: the whole page always. Cut at 40,000 characters.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "whole": {
+     "type": "boolean"
+    }
+   }
+  },
+  "handled_by": "backend"
+ },
+ {
   "name": "click",
-  "description": "Click an element.",
+  "description": "Click an element; `count` 2 or 3 for a double or triple click, `hold` for a long press.",
   "input_schema": {
    "type": "object",
    "properties": {
@@ -25,6 +38,16 @@
     },
     "double": {
      "type": "boolean"
+    },
+    "count": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 3,
+     "description": "clicks in a row: 2 a double click, 3 a triple click"
+    },
+    "hold": {
+     "type": "number",
+     "description": "seconds the button is held down: a long press (10 at most)"
     },
     "button": {
      "type": "string",
@@ -150,6 +173,12 @@
     "ref": {
      "type": "string",
      "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
+    },
+    "repeat": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100,
+     "description": "times to press it, one after another"
     },
     "expect": {
      "type": "array",
@@ -307,6 +336,200 @@
     "ref": {
      "type": "string",
      "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
+    },
+    "expect": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 20,
+     "description": "Required: checks of what this relies on that the user could have changed, run right before it (your instructions say how), e.g. [{\"ref\": \"e7\", \"js\": \"el.innerText.includes('#4411')\"}]",
+     "items": {
+      "type": "object",
+      "properties": {
+       "js": {
+        "type": "string"
+       },
+       "ref": {
+        "type": "string"
+       },
+       "tab": {
+        "type": "integer",
+        "minimum": 1
+       }
+      },
+      "required": [
+       "js"
+      ]
+     }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
+    }
+   },
+   "required": [
+    "expect"
+   ]
+  },
+  "handled_by": "backend"
+ },
+ {
+  "name": "mouse",
+  "description": "Click, point at or scroll at a point of the page as shown -- `x`, `y`: its pixels in a screenshot of it -- where there is no element to give: a canvas, a map, a chart, a drawing.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "number",
+     "description": "a point's pixels from the left of the page as shown (in a screenshot)"
+    },
+    "y": {
+     "type": "number",
+     "description": "... and from its top"
+    },
+    "action": {
+     "type": "string",
+     "enum": [
+      "click",
+      "hover",
+      "scroll"
+     ],
+     "description": "click by default"
+    },
+    "count": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 3,
+     "description": "clicks in a row: 2 a double click, 3 a triple click"
+    },
+    "hold": {
+     "type": "number",
+     "description": "seconds the button is held down: a long press (10 at most)"
+    },
+    "button": {
+     "type": "string",
+     "enum": [
+      "left",
+      "right",
+      "middle"
+     ]
+    },
+    "modifiers": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "Alt",
+       "Control",
+       "Meta",
+       "Shift"
+      ]
+     }
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "up",
+      "down",
+      "left",
+      "right"
+     ],
+     "description": "to scroll"
+    },
+    "amount": {
+     "type": "number",
+     "description": "pixels to scroll: about a screen by default"
+    },
+    "expect": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 20,
+     "description": "Required: checks of what this relies on that the user could have changed, run right before it (your instructions say how), e.g. [{\"ref\": \"e7\", \"js\": \"el.innerText.includes('#4411')\"}]",
+     "items": {
+      "type": "object",
+      "properties": {
+       "js": {
+        "type": "string"
+       },
+       "ref": {
+        "type": "string"
+       },
+       "tab": {
+        "type": "integer",
+        "minimum": 1
+       }
+      },
+      "required": [
+       "js"
+      ]
+     }
+    },
+    "wait": {
+     "type": "object",
+     "description": "After the action, wait as the wait tool does (its arguments) for what shows it took effect, not a pause: {\"until\": [checks]}, {\"loaded\": true}, ..."
+    }
+   },
+   "required": [
+    "x",
+    "y",
+    "expect"
+   ]
+  },
+  "handled_by": "backend"
+ },
+ {
+  "name": "drag",
+  "description": "Press the mouse on an element (`ref`) or a point (`x`, `y`), move it -- through `path`, if given -- to another (`to`, or `to_x`, `to_y`), and let go there: a card moved to another list, a row reordered, a slider's handle moved, a line drawn on a canvas.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "ref": {
+     "type": "string",
+     "description": "the element's ref: e12, p1 (the user's pick), or its role and name: button \"Save\""
+    },
+    "x": {
+     "type": "number",
+     "description": "a point's pixels from the left of the page as shown (in a screenshot)"
+    },
+    "y": {
+     "type": "number",
+     "description": "... and from its top"
+    },
+    "to": {
+     "type": "string",
+     "description": "the element to let go on: its ref, or its role and name"
+    },
+    "to_x": {
+     "type": "number",
+     "description": "a point's pixels from the left of the page as shown (in a screenshot)"
+    },
+    "to_y": {
+     "type": "number",
+     "description": "... and from its top"
+    },
+    "path": {
+     "type": "array",
+     "maxItems": 400,
+     "description": "points [x, y] it passes through, in order; without `to`, its last is where it ends",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     }
+    },
+    "modifiers": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "Alt",
+       "Control",
+       "Meta",
+       "Shift"
+      ]
+     }
     },
     "expect": {
      "type": "array",
@@ -566,7 +789,7 @@
  },
  {
   "name": "screenshot",
-  "description": "A picture of the page as shown (the user's view), or of an element; `full`: the whole page.",
+  "description": "A picture of the page as shown (the user's view), or of an element; `full`: the whole page; `region`: a part of the page as shown, enlarged, to look closer. Its points are the ones `mouse` and `drag` take.",
   "input_schema": {
    "type": "object",
    "properties": {
@@ -576,6 +799,19 @@
     },
     "full": {
      "type": "boolean"
+    },
+    "region": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     },
+     "minItems": 4,
+     "maxItems": 4,
+     "description": "[x0, y0, x1, y1]: its corners, as points of the page as shown"
+    },
+    "scale": {
+     "type": "number",
+     "description": "the picture's size, 0.1 to 1 of the page's (1 by default): smaller costs less"
     }
    }
   },
@@ -781,6 +1017,18 @@
     "idle": {
      "type": "boolean",
      "description": "until the page has loaded and no request of its has run for 0.5 s (but long-lived ones: a long poll, a WebSocket)"
+    },
+    "request": {
+     "type": "string",
+     "description": "until a request whose address holds this has finished, begun since the action (or the wait): `/api/save`"
+    },
+    "new_tab": {
+     "type": "boolean",
+     "description": "until a new tab has opened"
+    },
+    "download": {
+     "type": "boolean",
+     "description": "until a download begun since the action (or the wait) has ended"
     },
     "seconds": {
      "type": "number",
@@ -1002,9 +1250,11 @@
          "back",
          "click",
          "dialog",
+         "drag",
          "evaluate",
          "forward",
          "hover",
+         "mouse",
          "navigate",
          "press",
          "reload",

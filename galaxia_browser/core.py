@@ -80,6 +80,7 @@ import collections
 import contextlib
 import functools
 import json
+import math
 import os
 import platform
 import queue
@@ -162,6 +163,16 @@ QUICK_SCALE = 1.5           # the density the screen is sent at while the user s
                             # Chrome ~3x as long to make as a 1x one), full again QUICK_FOR seconds after the last
 QUICK_FOR = 0.2             # (wheel notches come ~0.1-0.15 s apart while scrolling: no flicker to sharp between)
 DRAG_PX = 4                 # how far a held button moves before it is a drag, not a shaky click
+MOVE_PX = 12                # the most pixels the mouse moves at once as the agent drags (`_t_drag`): its way in steps
+MOVES_MOST = 400            # ... and the most moves one drag makes (a long way: longer steps)
+MOVE_PAUSE = 0.008          # seconds between a drag's moves, as a hand's come
+DRAG_PAUSE = 0.05           # ... and after its press, and before its release: a page's drag begins and ends on them
+HOLD_MOST = 10.0            # the most seconds a click's button is held down (`hold`: a long press)
+REPEAT_MOST = 100           # the most times one call presses its key (`repeat`)
+KEY_EVERY = 0.02            # seconds between those presses
+ZOOM_MOST = 4.0             # the most a screenshot's region is enlarged, its pixels to the page's
+ZOOM_TO = 1200              # ... by default, to about so many pixels along its longer side
+TEXT_PART = 200             # the least characters of a page's one main part (article, main) for `text` to give it alone
 MAX_SNAPSHOT = 40_000       # the most characters of a snapshot
 MAX_EVAL = 20_000           # the most characters of an evaluation's result
 MAX_WHOLE = 10_000_000      # ... and with `whole`: a page's HTML whole, for a program, which keeps it (not a model)
@@ -1344,6 +1355,9 @@ class Browser:
         self.tabs: List[Tab] = []
         self.active = 0
         self.viewport = VIEWPORT
+        # each tab's (target's) page and where it was scrolled to when the agent last looked at it in pixels -- a
+        # screenshot of what shows, a script: the points it acts at are of then (`Browsers._still_where`)
+        self.shots: Dict[str, Tuple[str, float, float]] = {}
         self.viewers: List[Viewer] = []
         self.frame: Optional[dict] = None                # the last frame, for a viewer joining
         self.seq = 0
@@ -3423,10 +3437,10 @@ def _site(url: str) -> str:
 
 
 #: The tools that only look at the page: shown as they look ("Looking at the page"), with no pause.
-READS = frozenset({"snapshot", "screenshot", "console", "network", "save"})
+READS = frozenset({"snapshot", "text", "screenshot", "console", "network", "save"})
 #: The tools whose result tells what they changed on the page (`Browsers._told_changes`).
-REPORTS = frozenset({"click", "type", "press", "select", "hover", "scroll", "navigate", "back", "forward", "reload", "tabs",
-                     "evaluate", "upload", "dialog", "wait"})
+REPORTS = frozenset({"click", "mouse", "drag", "type", "press", "select", "hover", "scroll", "navigate", "back",
+                     "forward", "reload", "tabs", "evaluate", "upload", "dialog", "wait"})
 
 
 def _with_report(content: list, report: str) -> list:
@@ -3499,11 +3513,22 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
         if on and on.get("within") and _q(on["within"]) != it and (name in ("click", "hover", "press", "scroll", "evaluate")
                                                                    or not nm.strip()):
             within = f" in {_q(on['within'])}"
+    if not ref and ctx.get("point"):                     # a point (`mouse`, `drag`): what is there (`Browsers._spots`)
+        it = ctx["point"]
+    if name == "mouse":                                  # said as the tool it does at a point
+        name = {"hover": "hover", "scroll": "scroll"}.get(str(args.get("action") or "click"), "click")
+        if name == "scroll" and not args.get("direction"):
+            args = {**args, "direction": "down"}
+    if name == "drag":
+        to = ctx.get("to") or "another place"
+        return f"Dragging {it} to {to}", f"Dragged {it} to {to}", f"Didn't drag {it}"
     if name == "click":
-        button = args.get("button")
-        v = "double-click" if args.get("double") else "right-click" if button == "right" else \
-            "middle-click" if button == "middle" else "click"
+        button, count = args.get("button"), _count(args, quiet=True)
+        v = "press and hold" if args.get("hold") else "triple-click" if count == 3 else "double-click" if count == 2 \
+            else "right-click" if button == "right" else "middle-click" if button == "middle" else "click"
         ing, ed = {"click": ("Clicking", "Clicked"), "double-click": ("Double-clicking", "Double-clicked"),
+                   "triple-click": ("Triple-clicking", "Triple-clicked"),
+                   "press and hold": ("Pressing and holding", "Pressed and held"),
                    "right-click": ("Right-clicking", "Right-clicked"), "middle-click": ("Middle-clicking", "Middle-clicked")}[v]
         return f"{ing} {it}{within}", f"{ed} {it}{within}", f"Didn't {v} {it}"
     if name == "type":
@@ -3512,7 +3537,8 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
         return f"Typing into {it}{within}", did + within + (", then pressed Enter" if args.get("submit") else ""), \
             f"Didn't type into {it}"
     if name == "press":
-        key, at = str(args.get("key") or ""), f" in {it}{within}" if it else ""
+        n = int(_number(args, "repeat", 1, REPEAT_MOST, 1, whole=True, quiet=True))
+        key, at = str(args.get("key") or "") + (f" {n} times" if n > 1 else ""), f" in {it}{within}" if it else ""
         return f"Pressing {key}{at}", f"Pressed {key}{at}", f"Didn't press {key}" + (f" in {it}" if it else "")
     if name == "select":
         values = [str(v) for v in args.get("values") or []]
@@ -3575,6 +3601,8 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
         return f"Waiting for {_q(str(args['text']), 40)}", "", ""
     if name in ("snapshot", "screenshot"):
         return (f"Looking at {it}" if it else "Looking at the page"), "", ""
+    if name == "text":
+        return "Reading the page's text", "", ""
     if name == "console":
         return "Reading the page's console", "", ""
     if name == "network":
@@ -3647,6 +3675,99 @@ def _clip(cdp: "Cdp", tab: "Tab", x: float, y: float, w: float, h: float, scale:
     except CdpError:
         px = py = 0.0
     return {"x": x + px, "y": y + py, "width": w, "height": h, "scale": scale}
+
+
+def _scroll(cdp: "Cdp", tab: "Tab") -> Tuple[float, float]:
+    """Where the tab's page is scrolled to: the document's point at the top left of the page as shown."""
+    try:
+        m = cdp.call("Page.getLayoutMetrics", {}, tab.session)
+        v = m.get("cssLayoutViewport") or m.get("layoutViewport") or {}
+        return float(v.get("pageX") or 0), float(v.get("pageY") or 0)
+    except CdpError:
+        return 0.0, 0.0
+
+
+def _xy(x: Any, y: Any, viewport: Tuple[float, float, float], what: str = "`x` and `y`") -> Tuple[float, float]:
+    """A point of the page as shown, given as its pixels from the left and the top (as a screenshot of it has them;
+    `what`: the arguments that gave it, to say) -- a BrowserError if it is not one, or not on the page as shown."""
+    w, h, _ = viewport
+    try:
+        if isinstance(x, bool) or isinstance(y, bool):
+            raise ValueError
+        px, py = float(x), float(y)
+    except (TypeError, ValueError):
+        raise BrowserError(f"Not done: {what} are a point's pixels from the left and the top of the page as shown (a "
+                           "screenshot of it): numbers") from None
+    if not (0 <= px < w and 0 <= py < h):
+        raise BrowserError(f"Not done: ({px:g}, {py:g}) is not on the page as shown, {w:g} x {h:g} pixels: take a "
+                           "screenshot for its points")
+    return px, py
+
+
+def _path(raw: Any, viewport: Tuple[float, float, float]) -> List[Tuple[float, float]]:
+    """A drag's `path`: points [x, y] of the page as shown, in order -- a BrowserError if it is not."""
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, list) or len(raw) > MOVES_MOST:
+        raise BrowserError(f"Not done: `path` is a list of points [x, y], {MOVES_MOST} at most")
+    if not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in raw):
+        raise BrowserError("Not done: each point of `path` is [x, y]")
+    return [_xy(p[0], p[1], viewport, "a point of `path`'s numbers") for p in raw]
+
+
+def _moves(points: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """The mouse's way through `points`, from the first: a move every MOVE_PX pixels at most -- farther apart on a
+    long way, MOVES_MOST moves in all at most -- reaching each point."""
+    legs = list(zip(points, points[1:]))
+    step = max(MOVE_PX, sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in legs) / MOVES_MOST)
+    out: List[Tuple[float, float]] = []
+    for (x0, y0), (x1, y1) in legs:
+        n = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / step))
+        out += [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(1, n + 1)]
+    return out
+
+
+def _region(raw: Any, viewport: Tuple[float, float, float]) -> Tuple[float, float, float, float]:
+    """A screenshot's `region`, [x0, y0, x1, y1] of the page as shown, within it -- a BrowserError if it holds none."""
+    w, h, _ = viewport
+    try:
+        if not isinstance(raw, (list, tuple)):
+            raise ValueError
+        x0, y0, x1, y1 = (float(v) for v in raw)
+    except (TypeError, ValueError):
+        raise BrowserError("Not done: `region` is [x0, y0, x1, y1]: its corners, as points of the page as "
+                           "shown") from None
+    x0, x1 = max(0.0, min(x0, x1)), min(float(w), max(x0, x1))
+    y0, y1 = max(0.0, min(y0, y1)), min(float(h), max(y0, y1))
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        raise BrowserError(f"Not done: `region` holds none of the page as shown, {w:g} x {h:g} pixels")
+    return x0, y0, x1, y1
+
+
+def _number(args: dict, key: str, least: float, most: float, default: float, whole: bool = False,
+            quiet: bool = False) -> float:
+    """`args[key]` as a number from `least` to `most` (`whole`: a whole one) -- `default` if not given; a BrowserError
+    if it is not one (`quiet`: `default` then)."""
+    raw = args.get(key)
+    if raw is None:
+        return default
+    try:
+        if isinstance(raw, bool):
+            raise ValueError
+        n = float(raw)
+        if not least <= n <= most or (whole and n != int(n)):
+            raise ValueError
+    except (TypeError, ValueError):
+        if quiet:
+            return default
+        raise BrowserError(f"Not done: `{key}` is {'a whole number' if whole else 'a number'} from {least:g} to "
+                           f"{most:g}, not {json.dumps(raw)}") from None
+    return int(n) if whole else n
+
+
+def _count(args: dict, quiet: bool = False) -> int:
+    """A click's presses in a row: `count` (1 to 3), else 2 for `double`."""
+    return int(_number(args, "count", 1, 3, 2 if args.get("double") else 1, whole=True, quiet=quiet))
 
 
 def _bytes(data) -> bytes:
@@ -4187,13 +4308,24 @@ LABEL_JS = r"""function (el) {
   const tag = el.localName, type = (el.getAttribute('type') || '').toLowerCase();
   const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox'
     : tag === 'textarea' ? 'textbox' : tag === 'input' ? ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',
-      search: 'searchbox', password: 'password field'}[type] || 'textbox') : el.isContentEditable ? 'textbox' : tag);
+      search: 'searchbox', password: 'password field', range: 'slider'}[type] || 'textbox') : el.isContentEditable ? 'textbox' : tag);
   const lab = el.labels && el.labels[0] ? el.labels[0].innerText : '';
   const name = (el.getAttribute('aria-label') || lab || (tag === 'input' || tag === 'textarea' ? '' : el.innerText) ||
     el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('title') || el.getAttribute('alt') || '')
     .replace(/\s+/g, ' ').trim().slice(0, 80);
   return name ? `${role} ${JSON.stringify(name)}` : role;
 }"""
+# A page's words as it reads (innerText): its one article or main part, if it has one with TEXT_PART characters or
+# more -- unless the whole is asked for (`text`'s `whole`) -- else its body's.
+TEXT_JS = r"""((whole, least) => {
+  const body = document.body ? document.body.innerText : '';
+  if (!whole) for (const [sel, said] of [['article', 'article'], ['main', '<main>'], ['[role=main]', 'main part']]) {
+    const all = document.querySelectorAll(sel);
+    if (all.length === 1 && all[0].innerText.trim().length >= least && all[0].innerText.length < body.length)
+      return {text: all[0].innerText, part: said};
+  }
+  return {text: body, part: ''};
+})(%s, %d)"""
 # The element a click meant: the nearest named, actionable one around the node under it.
 MEANT_JS = r"""function (el) {
   if (el && el.nodeType !== 1) el = el.parentElement;
@@ -4272,9 +4404,10 @@ def instructions() -> str:
         "1. A dedicated tool for the service: an MCP server or connector for it (Google Docs, Drive, Sheets, Gmail, "
         "Calendar, GitHub, Slack, Notion, Figma, Jira, ...), or its command-line tool or API if one is set up for you "
         "(gh, gcloud, ...). To edit a Google Doc, for example, use a Google Docs or Drive tool, not the document's page.\n"
-        "2. To read a page: `snapshot`, or `evaluate` to pull out what you need in one go, not screenshots and "
-        "scrolling. A page that draws its data with scripts reads it from its site: the snapshot's `data:` line names "
-        "those requests (`network` lists them all), and `network(request=...)` reads one's response while its page is "
+        "2. To read a page: `snapshot`, `text` for its words alone (an article, a document), or `evaluate` to pull out "
+        "what you need in one go, not screenshots and scrolling. A page that draws its data with scripts reads it from "
+        "its site: the snapshot's `data:` line names those requests (`network` lists them all), and "
+        "`network(request=...)` reads one's response while its page is "
         "shown -- fetch() the same address for other items, in `evaluate`, instead of opening each item's page.\n"
         "3. Clicking and typing in the page, only for what neither of these can do.\n\n"
         "If a dedicated tool could do the task but you don't have it, or it isn't connected or authorized, then before "
@@ -4318,13 +4451,25 @@ def instructions() -> str:
         "- Some sites sign the user out, or block them, when many inner pages are opened by address in quick "
         "succession (Microsoft CMT does): there, go through the site's own links, or space the visits out, and read "
         "several items' data from one page where it can.\n\n"
+        "## Where there is no element\n\n"
+        "Some pages draw what you act on with no element to give a ref for: a canvas, a map, a chart, a drawing or "
+        "design app, a game. There, take a `screenshot` and act at its points -- `x`, `y`: pixels from the left and "
+        "the top of the page as shown. `mouse` clicks (`count`, `hold`), points at (hover) or scrolls at a point; "
+        "`drag` presses on an element or a point and lets go on another (`to`, or `to_x` and `to_y`), through the "
+        "points of `path` if given (to draw). A screenshot's `region` shows a small part of the page larger, to read "
+        "small text or aim well. Use refs wherever there is an element: a point is right only for the page as it was "
+        "when you looked at it, and an action at a point is refused if the page scrolled or went elsewhere since your "
+        "last screenshot (or script) of it -- take a new one then. Check in its `expect` what should be at the point, "
+        "e.g. `document.elementFromPoint(412, 88).innerText.includes('Save')`. `drag` also moves cards between lists, "
+        "reorders rows and moves a slider's handle -- with refs, where they have elements.\n\n"
         "## Assume the user is using the page while you think\n\n"
         "The user may be using the browser at any moment, also while you are thinking and writing your next call: by "
         "the time it runs they may have typed into a field, ticked a box, sorted or filtered a list, scrolled, opened "
         "another tab or gone to another page. So every tool that acts on the page (click, type, fill, press, select, hover, "
-        "scroll, navigate, back, forward, reload, evaluate, upload, and tabs to open, switch or close one) takes "
-        "`expect`, and you must always pass it: checks of everything the user could have changed that your call relies "
-        "on -- that would make it do the wrong thing, or the right thing to the wrong item, if it were no longer so. "
+        "scroll, mouse, drag, navigate, back, forward, reload, evaluate, upload, and tabs to open, switch or close "
+        "one) takes `expect`, and you must always pass it: checks of everything the user could have changed that your "
+        "call relies on -- that would make it do the wrong thing, or the right thing to the wrong item, if it were no "
+        "longer so. "
         "Each check is a JavaScript expression run in the page right before the action -- about its document, location "
         "and elements, not the page's own script variables -- with `el` the element of its `ref`; the action runs only if every check is true, and otherwise you are told what the page shows now and "
         "what the user did.\n"
@@ -4361,8 +4506,10 @@ def instructions() -> str:
         "- After an action whose effect takes a while -- a save, an API being turned on, a click that opens another "
         "page -- give the action `wait`: what the page shows once it has taken effect. E.g. `{\"until\": [{\"js\": "
         "\"document.body.innerText.includes('API enabled')\"}], \"seconds\": 60}`; `{\"loaded\": true}` after a click "
-        "that opens another page; `{\"idle\": true}` when all you know is that the page will settle. Its result says "
-        "what was met, or what is not so yet.\n"
+        "that opens another page; `{\"request\": \"/api/save\"}` after one that saves -- its answer is told, and its "
+        "ref for `network` --; `{\"new_tab\": true}` or `{\"download\": true}` after one that opens a tab or downloads "
+        "a file; `{\"idle\": true}` when all you know is that the page will settle. Its result says what was met, or "
+        "what is not so yet.\n"
         "- To wait without acting -- the page is still working, a list still filling -- call `wait` with the same "
         "arguments. In `steps`, a step can be a `wait`, or carry one.\n"
         "- Write `until` from what the page shows once it is DONE: a heading or message (\"API enabled\"), the address, "
@@ -4408,8 +4555,8 @@ REF = {"type": "string", "description": "the element's ref: e12, p1 (the user's 
                                          "\"Save\""}
 #: The tools that act on the page: each run only with its checks (`expect`) true -- `tabs` but to list them. Not
 #: `dialog`: a page showing one runs no script, so there is nothing to check in it (the dialog is what is there).
-ACTS = frozenset({"click", "type", "press", "select", "hover", "scroll", "navigate", "back", "forward", "reload", "tabs",
-                  "evaluate", "upload"})
+ACTS = frozenset({"click", "type", "press", "select", "hover", "scroll", "mouse", "drag", "navigate", "back", "forward",
+                  "reload", "tabs", "evaluate", "upload"})
 MAX_CHECKS = 20
 SAYS = {"type": "string", "description": "What the script does, in a few words for the user, who sees them as it runs, "
                                          "beginning with a verb in -ing: 'reading the result links', 'clearing the cart'"}
@@ -4509,6 +4656,10 @@ WAITS = {
     "loaded": {"type": "boolean", "description": "until the page has loaded"},
     "idle": {"type": "boolean", "description": "until the page has loaded and no request of its has run for "
                                                f"{QUIET:g} s (but long-lived ones: a long poll, a WebSocket)"},
+    "request": {"type": "string", "description": "until a request whose address holds this has finished, begun since "
+                                                 "the action (or the wait): `/api/save`"},
+    "new_tab": {"type": "boolean", "description": "until a new tab has opened"},
+    "download": {"type": "boolean", "description": "until a download begun since the action (or the wait) has ended"},
     "seconds": {"type": "number", "description": f"the most to wait: {WAIT_DEFAULT:g} by default, {WAIT_MOST:g} at "
                                                  "most"},
     "says": {"type": "string", "description": "what you wait for, in a few words the user sees: 'the API to be "
@@ -4542,12 +4693,15 @@ def _wait_spec(raw, alone: bool) -> dict:
     text = raw.get("text")
     spec = {"until": _checks("wait", raw["until"], "until") if raw.get("until") is not None else [],
             "text": str(text) if text not in (None, "") else "", "loaded": raw.get("loaded") in (True, "true"),
-            "idle": raw.get("idle") in (True, "true"), "says": str(raw.get("says") or "").strip()}
-    if not (spec["until"] or spec["text"] or spec["loaded"] or spec["idle"]):
+            "idle": raw.get("idle") in (True, "true"), "says": str(raw.get("says") or "").strip(),
+            "request": str(raw.get("request") or "").strip(), "new_tab": raw.get("new_tab") in (True, "true"),
+            "download": raw.get("download") in (True, "true")}
+    if not (spec["until"] or spec["text"] or spec["loaded"] or spec["idle"] or spec["request"] or spec["new_tab"]
+            or spec["download"]):
         if alone:
             return {"pause": max(0.0, min(float(seconds if seconds is not None else 1), WAIT_MOST))}
-        raise BrowserError("Not done: `wait` names nothing to wait for: give `until` (checks), `text`, `loaded` or "
-                           "`idle`")
+        raise BrowserError("Not done: `wait` names nothing to wait for: give `until` (checks), `text`, `loaded`, "
+                           "`idle`, `request`, `new_tab` or `download`")
     spec["seconds"] = max(0.0, min(float(seconds if seconds is not None else WAIT_DEFAULT), WAIT_MOST))
     return spec
 
@@ -4565,6 +4719,12 @@ def _waiting_for(spec: dict) -> str:
         out.append("the page to be idle")
     elif spec["loaded"]:
         out.append("the page to load")
+    if spec.get("request"):
+        out.append(f"a request to {_q(spec['request'])} to finish")
+    if spec.get("new_tab"):
+        out.append("a new tab to open")
+    if spec.get("download"):
+        out.append("a download to end")
     return " and ".join(out)
 
 
@@ -4798,11 +4958,22 @@ def _acting(name: str, description: str, properties: Optional[dict] = None, requ
                  [*(required or []), "expect"])
 
 
+POINT_X = {"type": "number", "description": "a point's pixels from the left of the page as shown (in a screenshot)"}
+POINT_Y = {"type": "number", "description": "... and from its top"}
+COUNT = {"type": "integer", "minimum": 1, "maximum": 3, "description": "clicks in a row: 2 a double click, 3 a triple "
+                                                                       "click"}
+HOLD = {"type": "number", "description": f"seconds the button is held down: a long press ({HOLD_MOST:g} at most)"}
+
+
 TOOLS = [
     _tool("snapshot", "The page as an outline of its elements -- role, name, value, state -- each with a ref to act on "
           "it by, and the page's address, title and tabs. With `ref`: that element's part of the page only.",
           {"ref": {"type": "string", "description": "only this element and what is inside it"}}),
-    _acting("click", "Click an element.", {"ref": REF, "double": {"type": "boolean"},
+    _tool("text", "The page's words as it reads, without its outline: its main part (an article, a <main>) if it has "
+          f"one, else the whole page; `whole`: the whole page always. Cut at {MAX_SNAPSHOT:,} characters.",
+          {"whole": {"type": "boolean"}}),
+    _acting("click", "Click an element; `count` 2 or 3 for a double or triple click, `hold` for a long press.",
+            {"ref": REF, "double": {"type": "boolean"}, "count": COUNT, "hold": HOLD,
                                          "button": {"type": "string", "enum": ["left", "right", "middle"]},
                                          "modifiers": {"type": "array", "items": {"type": "string",
                                                        "enum": ["Alt", "Control", "Meta", "Shift"]}}}, ["ref"]),
@@ -4810,7 +4981,10 @@ TOOLS = [
           {"ref": REF, "text": {"type": "string"}, "submit": {"type": "boolean"}, "append": {"type": "boolean"}},
           ["ref", "text"]),
     _acting("press", "Press a key in the page, or in an element: Enter, Tab, Escape, Backspace, ArrowDown, PageDown, "
-          "a letter, or a combination such as Meta+a or Shift+Tab.", {"key": {"type": "string"}, "ref": REF}, ["key"]),
+          "a letter, or a combination such as Meta+a or Shift+Tab.",
+          {"key": {"type": "string"}, "ref": REF, "repeat": {"type": "integer", "minimum": 1, "maximum": REPEAT_MOST,
+                                                            "description": "times to press it, one after another"}},
+          ["key"]),
     _acting("select", "Choose options in a drop-down by their text: a <select>, or one a page made itself (a combobox, "
           "a menu button), opened and its option clicked as the user would.",
           {"ref": REF, "values": {"type": "array", "items": {"type": "string"}}}, ["ref", "values"]),
@@ -4819,6 +4993,25 @@ TOOLS = [
           "`ref`, bring the element into view.",
           {"direction": {"type": "string", "enum": ["up", "down", "left", "right"]}, "amount": {"type": "number"},
            "ref": REF}),
+    _acting("mouse", "Click, point at or scroll at a point of the page as shown -- `x`, `y`: its pixels in a "
+            "screenshot of it -- where there is no element to give: a canvas, a map, a chart, a drawing.",
+            {"x": POINT_X, "y": POINT_Y,
+             "action": {"type": "string", "enum": ["click", "hover", "scroll"], "description": "click by default"},
+             "count": COUNT, "hold": HOLD, "button": {"type": "string", "enum": ["left", "right", "middle"]},
+             "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "Meta", "Shift"]}},
+             "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "description": "to scroll"},
+             "amount": {"type": "number", "description": "pixels to scroll: about a screen by default"}},
+            ["x", "y"]),
+    _acting("drag", "Press the mouse on an element (`ref`) or a point (`x`, `y`), move it -- through `path`, if given "
+            "-- to another (`to`, or `to_x`, `to_y`), and let go there: a card moved to another list, a row reordered, "
+            "a slider's handle moved, a line drawn on a canvas.",
+            {"ref": REF, "x": POINT_X, "y": POINT_Y,
+             "to": {"type": "string", "description": "the element to let go on: its ref, or its role and name"},
+             "to_x": POINT_X, "to_y": POINT_Y,
+             "path": {"type": "array", "maxItems": MOVES_MOST, "description": "points [x, y] it passes through, in "
+                      "order; without `to`, its last is where it ends",
+                      "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
+             "modifiers": {"type": "array", "items": {"type": "string", "enum": ["Alt", "Control", "Meta", "Shift"]}}}),
     _acting("navigate", "Open a page in the tab shown: a URL, or a host (https://, or http:// for localhost); words "
           "that are no address are searched for on Google, as in Chrome's address bar.",
           {"url": {"type": "string"}}, ["url"]),
@@ -4830,8 +5023,14 @@ TOOLS = [
           {"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "index": {"type": "integer"},
            "url": {"type": "string"}, "expect": {**EXPECT, "description": "To open, switch or close"
                                                          + EXPECT["description"][len("Required"):]}, "wait": THEN_WAIT}),
-    _tool("screenshot", "A picture of the page as shown (the user's view), or of an element; `full`: the whole page.",
-          {"ref": REF, "full": {"type": "boolean"}}),
+    _tool("screenshot", "A picture of the page as shown (the user's view), or of an element; `full`: the whole page; "
+          "`region`: a part of the page as shown, enlarged, to look closer. Its points are the ones `mouse` and `drag` "
+          "take.",
+          {"ref": REF, "full": {"type": "boolean"},
+           "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                      "description": "[x0, y0, x1, y1]: its corners, as points of the page as shown"},
+           "scale": {"type": "number", "description": "the picture's size, 0.1 to 1 of the page's (1 by default): "
+                                                      "smaller costs less"}}),
     _tool("console", "The page's console: its messages, errors and failed loads, latest last; `clear`: then forgotten.",
           {"clear": {"type": "boolean"}}),
     _tool("network", "The requests the tab's pages made, newest last, each with a ref (r41) -- e.g. the API a page "
@@ -5402,6 +5601,10 @@ class Browsers:
             b.live(loaded=True)
             self.chrome.touch()
             tab = b.tab()
+            if name in ("mouse", "drag"):                # what is at its points, to say what it does
+                ctx.update(self._spots(b, tab, args))
+                with b.lock:
+                    b.doing = _phrases(b, name, args, None, ctx)[0]
             if tab.dialog and name not in ("dialog", "tabs", "console", "network"):
                 d = tab.dialog
                 return _result(f"The page shows {_a(d.get('type')).lower()} dialog: {json.dumps(d.get('message', ''))}"
@@ -5419,6 +5622,9 @@ class Browsers:
                 b.checked, formed = checks, True
                 if args.get("wait") is not None:
                     then = _wait_spec(args["wait"], alone=False)
+                    then["since"] = begun                # (what it waits for may come of the action itself)
+                    with b.lock:
+                        then["tabs"] = len(b.tabs)
             if listed and b.halt.is_set():               # the user stopped it (Esc): until their next message
                 raise BrowserError(HALTED)
             if acts:
@@ -5627,8 +5833,9 @@ class Browsers:
         out = dict(args)
         if name == "tabs" and out.get("action") in ("switch", "close") and not out.get("index") and out.get("url"):
             out["index"] = self._tab_by_text(b, str(out["url"]))
-        if out.get("ref") is not None:
-            out["ref"] = self._by_name(b, out["ref"])
+        for k in ("ref", "to"):
+            if out.get(k) is not None:
+                out[k] = self._by_name(b, out[k])
         for k in ("expect", "until"):
             if isinstance(out.get(k), list):
                 out[k] = [{**c, "ref": self._by_name(b, c["ref"])} if isinstance(c, dict) and c.get("ref") else c
@@ -5639,7 +5846,8 @@ class Browsers:
         with b.lock:
             b.found_again = []
         if name in ACTS:
-            for ref in {out.get("ref"), *[c.get("ref") for c in out.get("expect") or [] if isinstance(c, dict)]} - {None}:
+            for ref in {out.get("ref"), out.get("to"),
+                        *[c.get("ref") for c in out.get("expect") or [] if isinstance(c, dict)]} - {None}:
                 self._found_again(b, ref)
         return out
 
@@ -5756,6 +5964,12 @@ class Browsers:
         if not b.watching():
             return
         box, at = None, b.located(str(args["ref"])) if args.get("ref") else None
+        if at is None and name in ("mouse", "drag") and args.get("x") is not None:
+            try:
+                px, py = _xy(args.get("x"), args.get("y"), b.viewport)
+                box = [px - 8, py - 8, 16, 16]
+            except BrowserError:
+                pass
         with b.lock:
             tab = b.tabs[b.active] if b.tabs else None
         if at and tab is not None and tab.target == at[0] and not tab.dialog:
@@ -6357,23 +6571,36 @@ class Browsers:
 
     def _t_click(self, b: Browser, args: dict) -> dict:
         self._as_seen(b, args)
+        _count(args), _number(args, "hold", 0, HOLD_MOST, 0)    # (a slip refused before the element is marked)
         cdp, tab, _, _, label, (x, y) = self._act(b, str(args.get("ref") or ""), "clicking")
+        return self._press_at(b, cdp, tab, x, y, label, args)
+
+    def _press_at(self, b: Browser, cdp: Cdp, tab: Tab, x: float, y: float, label: str, args: dict) -> dict:
+        """A click at (x, y) of the page as shown, on what `label` says is there: `count` presses in a row (2 a double
+        click, `double` too; 3 a triple), its button held `hold` seconds before it is let go (a long press), with
+        `modifiers` held -- then what it did (`_after`)."""
         mods = _for_chrome(_mods(args.get("modifiers")))
         button = args.get("button") if args.get("button") in ("left", "right", "middle") else "left"
+        count, hold = _count(args), _number(args, "hold", 0, HOLD_MOST, 0)
         starts, tabs = tab.starts, len(b.tabs)
         with b.lock:
             b.clicked, b.behind = time.time(), bool(mods & 6) or button == "middle"
             ui = b.ui_n
         cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "modifiers": mods}, tab.session)
-        for n in (1, 2) if args.get("double") else (1,):
+        for n in range(1, count + 1):
             for kind in ("mousePressed", "mouseReleased"):
+                if kind == "mouseReleased" and hold:
+                    b.halt.wait(hold)                    # (the user's Esc lets go of it at once)
                 cdp.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": button, "clickCount": n,
                                                       "modifiers": mods,
                                                       "buttons": 0 if kind == "mouseReleased" else BUTTONS[button]},
                          tab.session, until=lambda: tab.dialog is not None)
                 if tab.dialog:
                     break
-        did = f"{'Double-clicked' if args.get('double') else 'Clicked'} {label}."
+            if tab.dialog:
+                break
+        did = (f"Pressed and held {label} for {hold:g} s." if hold else
+               f"{({2: 'Double-clicked', 3: 'Triple-clicked'}).get(count, 'Clicked')} {label}.")
         return self._after(b, tab, starts, tabs, did, ui)
 
     def _t_type(self, b: Browser, args: dict) -> dict:
@@ -6404,6 +6631,7 @@ class Browsers:
                            + (", then pressed Enter." if args.get("submit") else "."))
 
     def _t_press(self, b: Browser, args: dict) -> dict:
+        times = int(_number(args, "repeat", 1, REPEAT_MOST, 1, whole=True))
         tab = b.tab()
         cdp = self.chrome.cdp()
         if args.get("ref"):
@@ -6412,8 +6640,14 @@ class Browsers:
         else:
             b.acting_on(f"pressing {args.get('key')}")
         starts, tabs = tab.starts, len(b.tabs)
-        _press(cdp, tab, str(args.get("key") or ""))
-        return self._after(b, tab, starts, tabs, f"Pressed {args.get('key')}.")
+        for i in range(times):
+            if i:
+                time.sleep(KEY_EVERY)
+            _press(cdp, tab, str(args.get("key") or ""))
+            if tab.dialog or b.halt.is_set():
+                break
+        return self._after(b, tab, starts, tabs,
+                           f"Pressed {args.get('key')}" + (f" {times} times." if times > 1 else "."))
 
     def _t_select(self, b: Browser, args: dict) -> dict:
         values = [str(v) for v in args.get("values") or []]
@@ -6542,14 +6776,179 @@ class Browsers:
             cdp, tab, _, _, _, (x, y) = self._act(b, str(args["ref"]), "scrolling")
         else:
             b.acting_on(f"scrolling {direction or 'down'}")
-        amount = float(args.get("amount") or (h if direction in (None, "up", "down") else w) * 0.8)
-        dx, dy = {"up": (0, -amount), "down": (0, amount), "left": (-amount, 0), "right": (amount, 0)}.get(direction or "down")
+        return self._wheel(b, cdp, tab, x, y, direction, args.get("amount"))
+
+    def _wheel(self, b: Browser, cdp: Cdp, tab: Tab, x: float, y: float, direction: Optional[str], amount: Any,
+               at: str = "") -> dict:
+        """The mouse's wheel turned at (x, y) -- what is under it scrolled, else the page -- `direction` (down by
+        default), by `amount` pixels (about a screen), then where the page is."""
+        w, h, _ = b.viewport
+        if direction not in (None, "up", "down", "left", "right"):
+            raise BrowserError(f"Not done: `direction` is up, down, left or right, not {json.dumps(direction)}")
+        amount = float(amount or (h if direction in (None, "up", "down") else w) * 0.8)
+        dx, dy = {"up": (0, -amount), "down": (0, amount), "left": (-amount, 0),
+                  "right": (amount, 0)}[direction or "down"]
         cdp.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy}, tab.session)
         self._let_go(b)
         self._settle(b, tab, least=SETTLE + 0.2)
         pos = cdp.call("Runtime.evaluate", {"returnByValue": True, "expression":
                        "[scrollX, scrollY, document.documentElement.scrollHeight]"}, tab.session)["result"].get("value")
-        return _result(f"Scrolled {direction or 'down'}" + (f": the page is at ({pos[0]}, {pos[1]}) of height {pos[2]}." if pos else "."))
+        return _result(f"Scrolled {direction or 'down'}{at}"
+                       + (f": the page is at ({pos[0]}, {pos[1]}) of height {pos[2]}." if pos else "."))
+
+    def _t_mouse(self, b: Browser, args: dict) -> dict:
+        action = str(args.get("action") or "click")
+        if action not in ("click", "hover", "scroll"):
+            raise BrowserError(f"Not done: `action` is click, hover or scroll, not {_q(action)}")
+        if action == "click":
+            _count(args), _number(args, "hold", 0, HOLD_MOST, 0)
+        verb = {"click": "clicking", "hover": "pointing at",
+                "scroll": f"scrolling {args.get('direction') or 'down'} at"}
+        cdp, tab, label, (x, y) = self._at(b, args.get("x"), args.get("y"), verb[action])
+        if action == "hover":
+            cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}, tab.session)
+            self._let_go(b)
+            self._settle(b, tab)
+            return _result(f"The mouse is over {label}.")
+        if action == "scroll":
+            return self._wheel(b, cdp, tab, x, y, args.get("direction"), args.get("amount"), f" at {label}")
+        return self._press_at(b, cdp, tab, x, y, label, args)
+
+    def _at(self, b: Browser, x: Any, y: Any, verb: str) -> Tuple[Cdp, Tab, str, List[float]]:
+        """The point (x, y) of the page as shown -- its pixels in a screenshot of it -- and what is there, marked on the
+        user's screen as what the agent does now ("clicking button "Pay" at (412, 88)"). Refused if it is not on the
+        page as shown, or if the page moved since the agent last looked at it in pixels (`_still_where`)."""
+        tab, cdp = b.tab(), self.chrome.cdp()
+        px, py = _xy(x, y, b.viewport)
+        self._still_where(b, cdp, tab)
+        label = self._said_at(b, tab, px, py)
+        b.acting_on(f"{verb} {label}", [px - 8, py - 8, 16, 16])
+        return cdp, tab, label, [px, py]
+
+    def _said_at(self, b: Browser, tab: Tab, x: float, y: float) -> str:
+        """What is at (x, y) of the page as shown, as the user and the agent are told it: `button "Pay" at (412, 88)` --
+        the nearest named element around what is there (`Browser._label_at`) -- else the point alone."""
+        try:
+            found = b._label_at(tab, x, y)
+        except BrowserError:
+            found = ""
+        return f"{found} at ({x:g}, {y:g})" if found else f"the page at ({x:g}, {y:g})"
+
+    def _spots(self, b: Browser, tab: Tab, args: dict) -> dict:
+        """Where a `mouse` or a `drag` acts, for its words (`_phrases`): what is at its point, {point}, and where a drag
+        ends, {to} -- from the page as it is; nothing for what it can't tell (a point not on the page)."""
+        out = {}
+        try:
+            if not args.get("ref") and args.get("x") is not None:
+                out["point"] = self._said_at(b, tab, *_xy(args.get("x"), args.get("y"), b.viewport))
+            if args.get("to"):
+                ref = _canon(args["to"])
+                role, nm = b.named.get(ref) or ("", "")
+                out["to"] = _named(role or "element", nm) if role or nm else ref
+            elif args.get("to_x") is not None:
+                out["to"] = self._said_at(b, tab, *_xy(args.get("to_x"), args.get("to_y"), b.viewport))
+            elif isinstance(args.get("path"), list) and args["path"]:
+                last = args["path"][-1]
+                out["to"] = self._said_at(b, tab, *_xy(last[0], last[1], b.viewport))
+        except (BrowserError, TypeError, IndexError, KeyError):
+            pass
+        return out
+
+    def _still_where(self, b: Browser, cdp: Cdp, tab: Tab) -> None:
+        """Refused if the page went to another, or scrolled, since the agent last looked at it in pixels (a screenshot
+        of what shows, a script: `Browser.shots`): the points it then saw are elsewhere now. Never looked at so:
+        nothing to hold them to."""
+        with b.lock:
+            shot = b.shots.get(tab.target)
+        if shot is None:
+            return
+        url, sx, sy = shot
+        nx, ny = _scroll(cdp, tab)
+        if url == tab.url and abs(nx - sx) <= 1 and abs(ny - sy) <= 1:
+            return
+        self._let_go(b)
+        b.acting_on("not done: the page moved")
+        moved = "went to another page" if url != tab.url else f"scrolled (by {nx - sx:+g}, {ny - sy:+g})"
+        raise BrowserError(f"Not done: the page {moved} since you last looked at it in pixels (a screenshot, or a "
+                           "script), so what was at those points is elsewhere now. Take a new screenshot, and use its "
+                           "points." + self._since(b, time.time()))
+
+    def _target(self, b: Browser, cdp: Cdp, tab: Tab, ref: str) -> Tuple[float, float, str]:
+        """Where a drag ends on the element `ref` names: its middle, as it shows now -- not scrolled to, which would
+        move where the drag begins. Refused if it is in another tab, out of view, or not what the agent's snapshot
+        showed."""
+        at, node, _ = b.resolve(ref)
+        ref = _canon(ref)
+        if at is not tab:
+            raise BrowserError("Not done: `to` is in another tab than what is dragged")
+        role, name = b._ax(cdp, tab, node)
+        with b.lock:
+            seen = b.named.get(ref)
+        label = _named(role or "element", name) + f" [{ref}]"
+        if seen is not None and (role or name) and not _same(seen, (role, name)):
+            raise BrowserError(f"Not done: {ref} was {_named(seen[0] or 'element', seen[1])} in your snapshot; it is "
+                               f"{_named(role or 'element', name)} now -- the page changed (by the user, or itself)."
+                               "\nTake a new snapshot, and decide again.")
+        try:
+            quads = cdp.call("DOM.getContentQuads", {"backendNodeId": node}, tab.session).get("quads") or []
+        except CdpError:
+            quads = []
+        if not quads:
+            raise BrowserError(f"Not done: {label} is not shown on the page (hidden, or of no size): nothing to drag "
+                               "to")
+        q = quads[0]
+        x, y = sum(q[0::2]) / 4, sum(q[1::2]) / 4
+        w, h, _ = b.viewport
+        if not (0 <= x < w and 0 <= y < h):
+            raise BrowserError(f"Not done: {label} is out of view: scroll so it and what you drag both show, then drag "
+                               "again")
+        return x, y, label
+
+    def _t_drag(self, b: Browser, args: dict) -> dict:
+        """The mouse pressed on an element or a point, moved -- through `path`, if given -- to another, and let go
+        there, `modifiers` held: plain mouse events, as the user's -- a page's own drag-and-drop (draggable) takes them
+        too, as a slider, a list's reordering, a canvas do."""
+        path = _path(args.get("path"), b.viewport)
+        if args.get("ref"):
+            cdp, tab, _, _, label, (x0, y0) = self._act(b, str(args["ref"]), "dragging")
+        elif args.get("x") is not None or args.get("y") is not None:
+            cdp, tab, label, (x0, y0) = self._at(b, args.get("x"), args.get("y"), "dragging")
+        else:
+            raise BrowserError("Not done: drag what? Give `ref` (an element), or `x` and `y` (a point)")
+        if args.get("to"):
+            x1, y1, to = self._target(b, cdp, tab, str(args["to"]))
+        elif args.get("to_x") is not None or args.get("to_y") is not None:
+            x1, y1 = _xy(args.get("to_x"), args.get("to_y"), b.viewport, "`to_x` and `to_y`")
+            to = self._said_at(b, tab, x1, y1)
+        elif path:
+            (x1, y1), path = path[-1], path[:-1]
+            to = self._said_at(b, tab, x1, y1)
+        else:
+            raise BrowserError("Not done: drag it where? Give `to` (an element), `to_x` and `to_y` (a point), or "
+                               "`path`")
+        mods = _for_chrome(_mods(args.get("modifiers")))
+        b.acting_on(f"dragging {label} to {to}",
+                    [min(x0, x1) - 8, min(y0, y1) - 8, abs(x1 - x0) + 16, abs(y1 - y0) + 16])
+        starts, tabs = tab.starts, len(b.tabs)
+
+        def mouse(kind: str, x: float, y: float, buttons: int) -> None:
+            cdp.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "modifiers": mods, "buttons": buttons,
+                                                  "button": "left" if buttons or kind != "mouseMoved" else "none",
+                                                  "clickCount": 0 if kind == "mouseMoved" else 1},
+                     tab.session, until=lambda: tab.dialog is not None)
+        mouse("mouseMoved", x0, y0, 0)
+        mouse("mousePressed", x0, y0, 1)
+        time.sleep(DRAG_PAUSE)
+        for x, y in _moves([(x0, y0), *path, (x1, y1)]):
+            if tab.dialog or b.halt.is_set():
+                break
+            mouse("mouseMoved", x, y, 1)
+            time.sleep(MOVE_PAUSE)
+        time.sleep(DRAG_PAUSE)
+        if not tab.dialog:                               # (let go even if stopped: never left held)
+            mouse("mouseReleased", x1, y1, 0)
+        return self._after(b, tab, starts, tabs, f"Dragged {label} to {to}"
+                           + (f", through {len(path)} points" if path else "") + ".")
 
     def _t_navigate(self, b: Browser, args: dict) -> dict:
         tab = b.tab()
@@ -6631,26 +7030,56 @@ class Browsers:
         tab = b.tab()
         cdp = self.chrome.cdp()
         w, h, dpr = b.viewport
-        params = {"format": "png", "clip": _clip(cdp, tab, 0, 0, w, h, 1 / dpr)}
-        what = "the page as shown"
+        scale = _number(args, "scale", 0.1, 1, 1)
+        params = {"format": "png", "clip": _clip(cdp, tab, 0, 0, w, h, scale / dpr)}
+        what = (f"the page as shown, {w:g} x {h:g} pixels: the points `mouse` and `drag` take"
+                + (f" (this picture is {scale:g} of its size: divide a point of it by {scale:g})"
+                   if scale != 1 else ""))
+        points = True                                    # its points the page's as shown: kept as looked at
         if args.get("ref"):
             _, tab, _, _, label, _ = self._act(b, str(args["ref"]), "looking at")
             box = b.acting["box"] if b.acting else None
             if box:
-                params["clip"] = _clip(cdp, tab, box[0], box[1], max(box[2], 1), max(box[3], 1), 1 / dpr)
-            what = label
+                params["clip"] = _clip(cdp, tab, box[0], box[1], max(box[2], 1), max(box[3], 1), scale / dpr)
+            what, points = label, False
         elif args.get("full"):
             size = cdp.call("Page.getLayoutMetrics", {}, tab.session).get("cssContentSize") or {}
             params = {"format": "png", "captureBeyondViewport": True, "clip": {
-                "x": 0, "y": 0, "width": size.get("width", w), "height": min(size.get("height", h), 12000), "scale": 1 / dpr}}
-            what = "the whole page"
+                "x": 0, "y": 0, "width": size.get("width", w), "height": min(size.get("height", h), 12000),
+                "scale": scale / dpr}}
+            what, points = "the whole page", False
+        elif args.get("region") is not None:
+            x0, y0, x1, y1 = _region(args["region"], b.viewport)
+            zoom = round(min(ZOOM_MOST, max(1.0, ZOOM_TO / max(x1 - x0, y1 - y0))) * scale, 2)
+            params["clip"] = _clip(cdp, tab, x0, y0, x1 - x0, y1 - y0, zoom / dpr)
+            what = (f"the part ({x0:g}, {y0:g}) to ({x1:g}, {y1:g}) of the page as shown, {zoom:g} times its size: a "
+                    f"point (px, py) of this picture is ({x0:g} + px / {zoom:g}, {y0:g} + py / {zoom:g}) on the page")
         data = cdp.call("Page.captureScreenshot", params, tab.session, timeout=30)["data"]
+        if points:
+            where = (tab.url, *_scroll(cdp, tab))
+            with b.lock:
+                b.shots[tab.target] = where
         if len(data) > 4_000_000:                        # too large a picture for a model: as a JPEG
             params["format"], params["quality"] = "jpeg", 70
             data = cdp.call("Page.captureScreenshot", params, tab.session, timeout=30)["data"]
         kind = "image/jpeg" if params["format"] == "jpeg" else "image/png"
         return {"content": [{"type": "text", "text": f"{what} — {tab.url}"},
                             {"type": "image", "data": data, "mimeType": kind}]}
+
+    def _t_text(self, b: Browser, args: dict) -> dict:
+        tab = b.tab()
+        expression = TEXT_JS % ("true" if args.get("whole") else "false", TEXT_PART)
+        got = self.chrome.cdp().call("Runtime.evaluate", {"expression": expression, "returnByValue": True},
+                                     tab.session, timeout=CALL_WAIT)
+        v = (got.get("result") or {}).get("value") or {}
+        text = re.sub(r"\n{3,}", "\n\n", str(v.get("text") or "")).strip()
+        b._retitle(tab)
+        head = f"{json.dumps(tab.title or '')} — {tab.url}"
+        if v.get("part"):
+            head += f": its {v['part']} only (`whole: true` for the whole page)"
+        if len(text) > MAX_SNAPSHOT:
+            text = text[:MAX_SNAPSHOT] + f"\n… ({len(text) - MAX_SNAPSHOT:,} characters more: `evaluate` for a part)"
+        return _result(head + "\n\n" + (text or "(no text)"))
 
     def _t_console(self, b: Browser, args: dict) -> dict:
         tab = b.tab()
@@ -6877,6 +7306,9 @@ class Browsers:
                                "message: tell them where you stopped, and wait.")
         after = self._quiet(cdp, b, tab)
         b.mutated = after is None or before is None or after.get("n") != before.get("n")
+        where = (tab.url, *_scroll(cdp, tab))           # the points a script reads are of the page as it is now
+        with b.lock:
+            b.shots[tab.target] = where
         if got.get("exceptionDetails"):
             d = got["exceptionDetails"]
             raise BrowserError(((d.get("exception") or {}).get("description") or d.get("text") or "it threw")[:MAX_EVAL])
@@ -6940,6 +7372,9 @@ class Browsers:
         cdp = self.chrome.cdp()
         self._let_go(b)                                  # (an action's, before: the user's input never held up)
         tab = b.tab()
+        spec.setdefault("since", begun)                  # (an action's: from the action, `call`)
+        with b.lock:
+            spec.setdefault("tabs", len(b.tabs))
         b.acting_on(f"waiting for {_waiting_for(spec)}")
         end = begun + spec["seconds"]
         while True:
@@ -6956,7 +7391,7 @@ class Browsers:
             unmet = self._unmet(cdp, b, tab, spec)
             now = time.time()
             if not unmet:
-                return f"met after {now - begun:.1f} s: {_waiting_for(spec)}."
+                return f"met after {now - begun:.1f} s: {_waiting_for(spec)}." + self._met(b, tab, spec)
             if now >= end:
                 b._retitle(tab)
                 raise BrowserError(f"Not met in {spec['seconds']:g} s ({_waiting_for(spec)}): " + "; ".join(unmet)
@@ -6976,6 +7411,23 @@ class Browsers:
                            + (", ..." if len(running) > 1 else "") + ")")
             else:
                 out.append(f"a request of its ended under {QUIET:g} s ago")
+        if spec.get("request"):
+            hit = self._requested(tab, spec)
+            if hit is None:
+                out.append(f"no request to an address holding {_q(spec['request'])} yet")
+            elif not hit.get("done"):
+                out.append(f"its request to {hit['url'][:120]} is still running")
+        if spec.get("new_tab"):
+            with b.lock:
+                n = len(b.tabs)
+            if n <= spec.get("tabs", n):
+                out.append("no new tab has opened")
+        if spec.get("download"):
+            d = self._downloaded(b, spec)
+            if d is None:
+                out.append("no download has begun")
+            elif d["state"] == "running":
+                out.append(f"{_q(d['name'])} is still downloading")
         checks = list(spec["until"])
         if spec["text"]:
             checks.append({"js": f"document.body !== null && document.body.innerText.includes({json.dumps(spec['text'])})",
@@ -6999,6 +7451,46 @@ class Browsers:
                 out.append(what if "text" in c else f"{what} is still false: {c['js']}" if ok is False
                            else f"{what} failed: {ok}")
         return out
+
+    def _requested(self, tab: Tab, spec: dict) -> Optional[dict]:
+        """The latest request of the tab's pages begun since the wait's action (or the wait) whose address holds what
+        its `request` names -- the latest finished, if one has: None if none."""
+        since, part = spec.get("since", 0) - 0.05, spec["request"]
+        with tab.net_lock:
+            hits = [dict(e) for e in tab.log if e["at"] >= since and part in e["url"]]
+        done = [e for e in hits if e.get("done")]
+        return (done or hits or [None])[-1]
+
+    def _downloaded(self, b: Browser, spec: dict) -> Optional[dict]:
+        """The first download begun since the wait's action (or the wait) -- a page `save`d is none -- the first ended,
+        if one has: None if none."""
+        since = spec.get("since", 0) - 0.05
+        with b.lock:
+            hits = [dict(d) for d in b.downloads if d["started"] >= since and not str(d["guid"]).startswith("saved-")]
+        ended = [d for d in hits if d["state"] != "running"]
+        return (ended or hits or [None])[0]
+
+    def _met(self, b: Browser, tab: Tab, spec: dict) -> str:
+        """What a wait met says beyond its conditions: the request's answer (and its ref, for `network`), the tab
+        opened, the file downloaded and where."""
+        out = []
+        if spec.get("request"):
+            e = self._requested(tab, spec)
+            if e:
+                out.append(f"{e['method']} {_hide_url(e['url'])[:200]} [r{e['n']}]: "
+                           + (f"failed ({e['failed']})" if e.get("failed") else f"{e.get('status')}"))
+        if spec.get("new_tab"):
+            with b.lock:
+                n = len(b.tabs)
+                new = b.tabs[-1] if n > spec.get("tabs", n) else None
+            if new is not None:
+                out.append(f"tab {n} opened: {new.url or 'blank'}")
+        if spec.get("download"):
+            d = self._downloaded(b, spec)
+            if d:
+                out.append(f"{_q(d['name'])} "
+                           + (f"finished, saved to {d['path']}" if d["state"] == "done" else d["state"]))
+        return (" " + "; ".join(out) + ".") if out else ""
 
     def _then(self, b: Browser, got: dict, spec: dict) -> dict:
         """An action's result, then its `wait` waited for (`_wait`): what it met, or -- the action done all the same --

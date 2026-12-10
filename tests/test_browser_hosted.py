@@ -16,11 +16,12 @@ import time
 import unittest
 from unittest import mock
 
-from galaxia.testing import Platform, HomeBase
+from galaxia.testing import Platform
 from galaxia_app import frames
 from galaxia_app.manifest import load
 from galaxia_app.testing import FakeGalaxia
 from galaxia_browser import backend, core, visited
+from _scratch_home import ScratchHomeBase
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the app's folder: its app.toml
 KEY = "0123456789abcdef"
@@ -268,7 +269,7 @@ class RequestTest(Faked):
 
 
 @unittest.skipUnless(core.available(), "no Chrome here")
-class ServedTest(HomeBase):
+class ServedTest(ScratchHomeBase):
     """A platform on the test's home with the Browser installed, its backend a process of its own: its panel's routes
     on the app's own origin, as its panel asks them."""
 

@@ -18,8 +18,9 @@ from unittest import mock
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, RejectConnection, Request, TextMessage
 
-from galaxia.testing import Platform, HomeBase
+from galaxia.testing import Platform
 from galaxia_browser import core as browser
+from _scratch_home import ScratchHomeBase
 from test_browser import Home
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the app's folder: its app.toml
@@ -337,7 +338,7 @@ class Socket:
         self.sock.close()
 
 
-class LinkRouteTest(HomeBase):
+class LinkRouteTest(ScratchHomeBase):
     """The desktop app's link through a platform, the Browser installed there in a process of its own: its token
     checked, then relayed to the Browser's process (its `native` stream), each message tagged with the app's name --
     its Browsers' pages opened in the desktop app, and paused once it goes."""

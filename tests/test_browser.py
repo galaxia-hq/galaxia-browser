@@ -3334,3 +3334,42 @@ class SitesTest(ChromeBase):
         self.settings(sites="any")
         self.assertFalse(self.call("navigate", url=self.other).get("isError"))
         self.assertEqual(self.b.state()["asks"], [])
+
+
+
+@unittest.skipUnless(browser.available(), "no Chrome here")
+class FindTest(ChromeBase):
+    """`find`: the elements holding some words, or of a role, with their refs and what they are in -- no snapshot."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("rows.html", """<!doctype html><title>Invoices</title><h1>Invoices</h1>
+<ul><li>Invoice #4411 <button>Open</button> <button>Delete</button></li>
+<li>Invoice #4412 <button>Open</button> <button>Delete</button></li></ul>
+<label>Search <input id=q></label><p id=out>no change yet</p>
+<script>for (const b of document.querySelectorAll('li button')) b.onclick = () => out.textContent = b.textContent + ' ' + b.parentElement.firstChild.textContent.trim();</script>""")
+        self.text("navigate", url="file://" + os.path.join(self.root, "rows.html"))
+
+    def test_by_words_or_role_each_with_its_ref_and_what_it_is_in(self):
+        said = self.text("find", text="delete")
+        lines = said.split("\n")
+        self.assertTrue(lines[0].startswith('2 elements ("delete") on the page "Invoices" — file://'), said)
+        self.assertRegex(lines[1], r'^- button "Delete" \[e\d+\] -- in listitem "Invoice #4411" \[e\d+\]$')
+        ref = re.search(r"\[(e\d+)\]", lines[2]).group(1)   # (its ref works, as a snapshot's)
+        self.text("click", ref=ref)
+        self.assertEqual(self.page_says(), "Delete Invoice #4412")
+        said = self.text("find", role="textbox")
+        self.assertRegex(said, r'^1 element \(textbox\) on the page .*\n- textbox "Search" \[e\d+\]$')
+        said = self.text("find", text="#4411")              # its own words: the element they are in
+        self.assertRegex(said, r'\n- listitem \[e\d+\] \(level=1\): "Invoice #4411"$')
+        said = self.text("find", text="open", role="button")
+        self.assertEqual(said.count('- button "Open"'), 2)
+        self.assertEqual(self.text("find", text="button"), 'No element holding "button" on the page "Invoices" — '
+                         f'file://{os.path.join(self.root, "rows.html")}.')   # (a role's word is not its words)
+        with mock.patch.object(browser, "FOUND_MOST", 1):
+            said = self.text("find", role="button")
+        self.assertIn("4 elements (button)", said)
+        self.assertTrue(said.endswith("… and 3 more: give more of their words, or a role"), said)
+        got = self.call("find")
+        self.assertTrue(got.get("isError"))
+        self.assertIn("find what?", got["content"][0]["text"])

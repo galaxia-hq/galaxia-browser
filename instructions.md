@@ -17,6 +17,7 @@ After you change something through another tool, open or reload its page in the 
 
 - `snapshot` shows the page's elements, each with a ref ([e12]); act on an element by its ref. Each action's result tells what it changed once the page settled -- the elements new (+), changed (~) and gone, with their refs, also what the user or the page changed meanwhile -- or, for another page, that page (its first 4,000 characters): take a snapshot only for what that leaves out.
 - A ref that stopped working means the page changed (by you, the user, or the page itself): take a new snapshot.
+- On a long page, `find` gives the elements holding some words, or of a role, with their refs and what they are in, instead of a whole snapshot.
 - Change the page with these tools -- click, type, `fill` (a form's fields, in one call), `select` (an option of any drop-down, by its text), press -- never with `evaluate` (`.click()`, setting `.value`, dispatching events): the user doesn't see a script's change coming, and it skips the check that the element is the one you saw. `evaluate` is for reading.
 - The tabs are listed in each snapshot, and in an action's result when they changed: no need to list them with `tabs`. Switch to or close one by its number, or by text its address or title holds (`url`).
 - An element you have no ref for can be given by its role and name, as a snapshot writes them -- `button "Save"` -- if no other element on the page has both.
@@ -63,6 +64,7 @@ Pass a script its values as `args` (`args={"id": 755}`, read as `args.id`), not 
 
 In a galaxia_exec program, `b = galaxia.app("browser")` gives each tool as a function: its required arguments by position, in this order, the rest by name (and `instance=`, where you may use several Browsers) -- no need for help():
 - snapshot(ref=)
+- find(text=, role=)
 - text(whole=)
 - click(ref, expect, double=, count=, hold=, button=, modifiers=, wait=)
 - type(ref, text, expect, submit=, append=, wait=)

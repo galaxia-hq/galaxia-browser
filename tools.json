@@ -14,6 +14,23 @@
   "handled_by": "backend"
  },
  {
+  "name": "find",
+  "description": "The elements of the page whose words -- shown, or their name -- hold `text` (case aside), and/or whose role is `role`: each with its ref and the row or section it is in, instead of a whole snapshot. 20 at most.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "role": {
+     "type": "string",
+     "description": "button, link, textbox, checkbox, row, heading, ... as a snapshot names them"
+    }
+   }
+  },
+  "handled_by": "backend"
+ },
+ {
   "name": "text",
   "description": "The page's words as it reads, without its outline: its main part (an article, a <main>) if it has one, else the whole page; `whole`: the whole page always. Cut at 40,000 characters.",
   "input_schema": {

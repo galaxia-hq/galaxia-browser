@@ -178,6 +178,7 @@ KEY_EVERY = 0.02            # seconds between those presses
 ZOOM_MOST = 4.0             # the most a screenshot's region is enlarged, its pixels to the page's
 ZOOM_TO = 1200              # ... by default, to about so many pixels along its longer side
 TEXT_PART = 200             # the least characters of a page's one main part (article, main) for `text` to give it alone
+FOUND_MOST = 20             # the most elements `find` gives
 MAX_SNAPSHOT = 40_000       # the most characters of a snapshot
 MAX_EVAL = 20_000           # the most characters of an evaluation's result
 MAX_WHOLE = 10_000_000      # ... and with `whole`: a page's HTML whole, for a program, which keeps it (not a model)
@@ -3471,7 +3472,7 @@ def _site(url: str) -> str:
 
 
 #: The tools that only look at the page: shown as they look ("Looking at the page"), with no pause.
-READS = frozenset({"snapshot", "text", "screenshot", "console", "network", "save"})
+READS = frozenset({"snapshot", "find", "text", "screenshot", "console", "network", "save"})
 #: The tools whose result tells what they changed on the page (`Browsers._told_changes`).
 REPORTS = frozenset({"click", "mouse", "drag", "type", "press", "select", "hover", "scroll", "navigate", "back",
                      "forward", "reload", "tabs", "evaluate", "upload", "dialog", "wait"})
@@ -3637,6 +3638,10 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
         return (f"Looking at {it}" if it else "Looking at the page"), "", ""
     if name == "text":
         return "Reading the page's text", "", ""
+    if name == "find":
+        what = " ".join(x for x in (str(args.get("role") or "").strip(), _q(str(args["text"]), 40) if args.get("text")
+                                    else "") if x)
+        return f"Looking for {what or 'elements'}", "", ""
     if name == "console":
         return "Reading the page's console", "", ""
     if name == "network":
@@ -4458,6 +4463,8 @@ def instructions() -> str:
         "refs, also what the user or the page changed meanwhile -- or, for another page, that page (its first "
         f"{MAX_REPORT:,} characters): take a snapshot only for what that leaves out.\n"
         "- A ref that stopped working means the page changed (by you, the user, or the page itself): take a new snapshot.\n"
+        "- On a long page, `find` gives the elements holding some words, or of a role, with their refs and what they are "
+        "in, instead of a whole snapshot.\n"
         "- Change the page with these tools -- click, type, `fill` (a form's fields, in one call), `select` (an option "
         "of any drop-down, by its text), press -- never with `evaluate` (`.click()`, setting `.value`, dispatching "
         "events): the user doesn't see a script's change coming, and it skips the check that the element is the one "
@@ -5008,6 +5015,12 @@ TOOLS = [
     _tool("snapshot", "The page as an outline of its elements -- role, name, value, state -- each with a ref to act on "
           "it by, and the page's address, title and tabs. With `ref`: that element's part of the page only.",
           {"ref": {"type": "string", "description": "only this element and what is inside it"}}),
+    _tool("find", "The elements of the page whose words -- shown, or their name -- hold `text` (case aside), and/or whose "
+          "role is `role`: each with its ref and the row or section it is in, instead of a whole snapshot. "
+          f"{FOUND_MOST} at most.",
+          {"text": {"type": "string"},
+           "role": {"type": "string", "description": "button, link, textbox, checkbox, row, heading, ... as a snapshot "
+                                                     "names them"}}),
     _tool("text", "The page's words as it reads, without its outline: its main part (an article, a <main>) if it has "
           f"one, else the whole page; `whole`: the whole page always. Cut at {MAX_SNAPSHOT:,} characters.",
           {"whole": {"type": "boolean"}}),
@@ -7251,6 +7264,73 @@ class Browsers:
         kind = "image/jpeg" if params["format"] == "jpeg" else "image/png"
         return {"content": [{"type": "text", "text": f"{what} — {tab.url}"},
                             {"type": "image", "data": data, "mimeType": kind}]}
+
+    def _t_find(self, b: Browser, args: dict) -> dict:
+        """The page's elements whose line in the outline (role, name, value) holds `text` -- or whose own text does: a
+        paragraph, a card -- and/or whose role is `role`, as the snapshot would show them, each with its ref and the
+        nearest named element it is in; taken as seen (`_saw`), their refs working as a snapshot's."""
+        text = " ".join(str(args.get("text") or "").split()).lower()
+        role = str(args.get("role") or "").strip().lower()
+        if not text and not role:
+            raise BrowserError("Not done: find what? Give `text` (words an element shows, or is named by), `role` (button, "
+                               "link, textbox, ...), or both")
+        tab = b.tab()
+        entries = self._outline_of(b, tab)
+        by_key = {k: (d, t, p) for k, d, t, p in entries}
+
+        def role_of(line: str) -> str:
+            return line[2:].split(" ", 1)[0].rstrip(":").lower()
+
+        hits: List[str] = []
+        words: Dict[str, str] = {}                       # an element found by its own text: that text
+        for k, _, t, p in entries:
+            at, said = k, ""
+            if t.startswith("- text: "):                 # its text: the element it is in
+                if not text or text not in t[8:].lower() or p not in by_key:
+                    continue
+                at, said = p, t[8:]
+            elif text and text not in (t[2:].split(" ", 1)[1] if " " in t[2:] else "").lower():
+                continue                                 # (its name, value and state: not its role's word)
+            if role and role_of(by_key[at][1]) != role:
+                continue
+            if at not in hits:
+                hits.append(at)
+                if said:
+                    words[at] = said
+        b._retitle(tab)
+        what = " ".join(x for x in (role, _q(text) if text else "") if x)
+        if not hits:
+            said = " and ".join(x for x in ((f"holding {_q(text)}" if text else ""),
+                                            (f"with the role {role}" if role else "")) if x)
+            return _result(f"No element {said} on the page {json.dumps(tab.title or '')} — {tab.url}.")
+
+        first: Dict[str, str] = {}                       # an element's first words of its own (`- text:`)
+        for k, _, t, p in entries:
+            if t.startswith("- text: ") and p not in first:
+                first[p] = t[8:]
+
+        def within(k: str) -> str:
+            """The nearest element it is in that says which it is: named, or, nameless (a row, a list's item), by its
+            first words."""
+            p = by_key[k][2]
+            while p in by_key:
+                line = _bare(by_key[p][1])
+                if not line.startswith("- text: ") and " [" in line:
+                    named, ref = line[2:].split(" [", 1)
+                    ref = "[" + ref.split("]", 1)[0] + "]"
+                    if '"' in named:
+                        return f" -- in {named} {ref}"
+                    if p in first:
+                        return f" -- in {named} {first[p]} {ref}"
+                p = by_key[p][2]
+            return ""
+        shown = hits[:FOUND_MOST]
+        lines = [_bare(by_key[k][1]) + (f": {words[k]}" if k in words else "") + within(k) for k in shown]
+        seen = {k for k in shown} | {by_key[k][2] for k in shown if by_key[k][2] in by_key}
+        self._saw(b, tab, [e for e in entries if e[0] in seen], whole=False)
+        more = f"\n… and {len(hits) - len(shown)} more: give more of their words, or a role" if len(hits) > len(shown) else ""
+        return _result(f"{len(hits)} element{'s' if len(hits) != 1 else ''} ({what}) on the page "
+                       f"{json.dumps(tab.title or '')} — {tab.url}:\n" + "\n".join(lines) + more)
 
     def _t_text(self, b: Browser, args: dict) -> dict:
         tab = b.tab()

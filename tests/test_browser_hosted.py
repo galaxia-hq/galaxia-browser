@@ -80,6 +80,9 @@ class AppTest(Faked):
         self.assertEqual([(s.name, s.type, s.default, s.from_config) for s in m.settings],
                          [("chrome", "path", "", ""), ("profile", "choice", "own", ""), ("sites", "choice", "ask", ""),
                           ("unload", "string", "10", ""), ("video", "boolean", True, "")])
+        # (a watch said to the user as a notification, the agent that set it named: notify, actors)
+        self.assertEqual((m.capabilities.notify, m.capabilities.actors), (True, True))
+        self.assertEqual([(k.form, k.paths) for k in m.links], [("tab/<tab>", False)])   # a link to one of its tabs
         said = {k.kind: k.wakes for k in m.messages}   # (a late answer to whether agents may use a site wakes its agent)
         self.assertEqual(said.get("site_answered"), True)
 
@@ -233,6 +236,25 @@ class RequestTest(Faked):
         self.assertEqual((status, got["error"]), (404, "not_found"))                    # which Browser?
         self.assertEqual(self.post("nav", ["a", "list"]), (400, {"error": "invalid",
                                                                  "message": "a JSON object, please"}))
+
+    def test_a_watch_s_notification_goes_through_galaxia_and_a_tab_is_switched_to_by_its_own_id(self):
+        """core's notice callback: notices.send (a watch set), notices.clear by the same key (it ended) -- on the
+        Browser's instance; and the panel's `tab` route takes a tab by its id (a link's, or a notification's `where`)."""
+        self.bs.notice_fn(self.inst.id, "watch:w1:7", "Parser fixes needs you in the Browser", "you sign in -- tab 1",
+                          {"tab": "a1b2c3", "watch": "w1"})
+        self.assertEqual([(n["instance"], n["key"], n["title"], n["where"]) for n in self.f.notices],
+                         [(self.inst.id, "watch:w1:7", "Parser fixes needs you in the Browser",
+                           {"tab": "a1b2c3", "watch": "w1"})])
+        self.bs.notice_fn(self.inst.id, "watch:w1:7")
+        self.assertEqual(self.f.cleared, [(self.inst.id, "watch:w1:7")])
+        switched = []
+        with mock.patch.object(type(self.b), "tab_index", lambda me, tid: {"a1b2c3": 1}[tid]), \
+                mock.patch.object(type(self.b), "switch", lambda me, i, by_user=True: switched.append(i)):
+            self.assertEqual(self.post("tab", {"action": "switch", "id": "a1b2c3"}), (200, {}))
+        self.assertEqual(switched, [1])
+        status, got = self.post("tab", {"action": "switch", "id": "ffffff"})
+        self.assertEqual((status, got["error"]), (404, "not_found"))
+        self.assertIn("that tab (ffffff) is closed", got["message"])
 
     def test_a_link_its_panel_is_given_is_opened_through_its_route_and_only_a_page_on_the_web(self):
         with mock.patch.object(type(self.b), "open_link", lambda me, url: url):

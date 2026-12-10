@@ -1104,7 +1104,7 @@
  },
  {
   "name": "watch",
-  "description": "Be woken once the user has done what only they can do in the page -- ticked a box, signed in, paid: `until`, checks of what the page shows once they have (as wait's), in the tab shown or `tab`; `says`, what they are to do, in a few words they see in the Browser's bar ('you tick I agree and click Create'). Then tell them what to do and END YOUR TURN: once every check holds, a message from the Browser starts your next turn -- don't wait or poll for it. It lasts `minutes` (30 by default, 240 at most), and ends unmet, telling you, if its tab closes or the user cancels it or stops you (Esc); `fail_if`, `stalled` and `notify` as wait's. No arguments: the waits and watches set.",
+  "description": "Be woken once the user has done what only they can do in the page -- ticked a box, signed in, paid: `until`, checks of what the page shows once they have (as wait's), in the tab shown or `tab`; `says`, what they are to do, in a few words they see in the Browser's bar ('you tick I agree and click Create'). It NOTIFIES THE USER: a notification saying who asks and what, which opens this Browser at that tab, cleared once it ends. Then tell them what to do, linking the tab (the answer gives its link), and END YOUR TURN: once every check holds, a message from the Browser starts your next turn -- don't wait or poll for it. It lasts `minutes` (30 by default, 240 at most), and ends unmet, telling you, if its tab closes or the user cancels it or stops you (Esc); `fail_if`, `stalled` and `notify` as wait's. Only for the user: what the page does by itself, however long, is a background `wait`, which notifies no one. No arguments: the waits and watches set.",
   "input_schema": {
    "type": "object",
    "properties": {

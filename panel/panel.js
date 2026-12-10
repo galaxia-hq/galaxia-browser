@@ -1589,6 +1589,12 @@
   galaxia.intents.on("open-url", (d) => {
     if (d && d.url) post("open", { url: String(d.url) }).catch(bwSay(b));
   });
+  // a link to one of its tabs clicked in the platform (`ag://browser/tab/<its id>`, app.toml's [[links]]), or its
+  // notification of a watch opened (its `where`: the tab's id) -- the panel shown first: that tab shown
+  const showTab = (id) => { if (id) post("tab", { action: "switch", id: String(id) }).catch(bwSay(b)); };
+  if (galaxia.links && galaxia.links.onOpen)
+    galaxia.links.onOpen((form, values) => { if (form === "tab/<tab>") showTab(values && values.tab); });
+  if (galaxia.notices && galaxia.notices.onOpen) galaxia.notices.onOpen((where) => showTab(where && where.tab));
   // its agent's next message, seen by the backend, puts the picks away: drawn again with the state that says so
   if (NATIVE) galaxia.ui.nativeStills((still) => nativeStill(still));
   bwListen(b);

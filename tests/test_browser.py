@@ -706,6 +706,34 @@ class ChromeTest(ChromeBase):
         self.call("tabs", action="new", url=second)            # the agent's: marked so
         self.assertTrue(self.until(lambda: [t["agent"] for t in self.b.state()["tabs"]] == [False, True]), self.b.state()["tabs"])
 
+    def test_each_tab_has_its_own_id_kept_across_the_chrome_s_stop_and_linked(self):
+        """A tab's id (Tab.id: a link's, TAB_FORM) is its own: none of its Browser's other tabs has it, the view's state
+        says it, it is kept with the Browser's pages and given the tab again once the Chrome stopped -- while Chrome's
+        target id changes -- and the tabs tool hands each tab's link ready."""
+        pages = [self.serve(f"p{i}.html", f"<title>P{i}</title>") for i in range(2)]
+        self.b.open_link(pages[0])
+        self.b.new_tab(pages[1])
+        self.assertTrue(self.until(lambda: [t.title for t in self.b.tabs] == ["P0", "P1"]))
+        ids = [t.id for t in self.b.tabs]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{6}", i) for i in ids), ids)
+        self.assertEqual([t["id"] for t in self.b.state()["tabs"]], ids)
+        self.assertEqual(self.b.tab_index(ids[1]), 1)
+        with self.assertRaises(browser.BrowserError) as ctx:
+            self.b.tab_index("ffffff" if "ffffff" not in ids else "eeeeee")
+        self.assertIn("closed", str(ctx.exception))
+        listed = self.text("tabs")
+        for t in self.b.tabs:
+            self.assertIn(f"link ag://browser/tab/{t.id}?instance={self.key}", listed)
+        self.assertIn("To point the user to a tab, link it in your reply", listed)
+        targets = [t.target for t in self.b.tabs]
+        self.b.chrome_gone()                             # (as when the Chrome stops: its tabs gone, their pages kept)
+        self.assertEqual([t.get("id") for t in self.b.saved], ids)
+        self.b.sleep()                                   # (kept in the app's database too)
+        self.b.live(loaded=True)
+        self.assertEqual([t.id for t in self.b.tabs], ids, "opened again with their own ids")
+        self.assertNotEqual([t.target for t in self.b.tabs], targets)
+
     def test_tabs_moved_closed_and_reopened_where_they_were(self):
         pages = [self.serve(f"p{i}.html", f"<title>P{i}</title>") for i in range(3)]
         self.b.open_link(pages[0])
@@ -2048,6 +2076,47 @@ class WatchTest(ChromeBase):
         self.assertEqual(self.said(self.watch(cancel="w1")), "Watch w1 dropped.")
         time.sleep(0.8)
         self.assertEqual(self.noted, [], "dropped by the agent itself: nothing told it")
+
+    def test_the_user_is_notified_of_it_its_tab_linked_and_the_notification_settled_once_it_ends(self):
+        """A watch is for the user: a notification (Galaxia's notices.send) saying who asks and what, its `where` the
+        tab's own id -- the same tab its answer links -- settled (notices.clear, by its key) however it ends. A
+        background wait notifies no one."""
+        sent: list = []
+        self.bs.notice_fn = lambda key, which, *rest: sent.append((key, which, *rest))
+        self.bs.agent_name = lambda key, channel: "Parser fixes" if channel == "c1" else ""
+        tab = self.b.tab()
+        got = self.said(self.watch(until=self.ticked, says="you tick I agree"))
+        link = f"ag://browser/tab/{tab.id}?instance={self.key}"
+        self.assertIn(f"The user is notified (you tick I agree); now tell them what to do, linking the tab -- [this "
+                      f"Browser's tab]({link})", got)
+        self.assertEqual(len(sent), 1, sent)
+        key, which, title, text, where = sent[0]
+        self.assertEqual((key, title, where), (self.key, "Parser fixes needs you in the Browser",
+                                               {"tab": tab.id, "watch": "w1"}))
+        self.assertTrue(text.startswith("you tick I agree -- tab 1, Gmail API"), text)
+        self.assertEqual(which, browser.Browsers.notice_key(self.bs.watches[self.key]["w1"]))
+        self.click_as_user(self.agree)                   # met: settled
+        self.assertTrue(self.until(lambda: len(sent) == 2, 5), sent)
+        self.assertEqual(sent[1], (self.key, which))
+        # cancelled by the user's x, run out, the user's Esc: each settled, by its own key
+        for end in (lambda: self.bs.unwatch(self.key, "w1", "the user canceled it"),
+                    lambda: self.bs.watches[self.key]["w1"].update(until=time.time()), lambda: self.b.stop()):
+            self.b.sent()
+            sent.clear()
+            self.assertFalse(self.watch(until=[{"js": "location.hash === '#never'"}], says="you sign in",
+                                        minutes=1).get("isError"))
+            which = sent[0][1]
+            end()
+            self.assertTrue(self.until(lambda: len(sent) == 2, 3), sent)
+            self.assertEqual(sent[1], (self.key, which))
+        # a background wait: the agent's, never the user's
+        self.b.sent()
+        sent.clear()
+        got = self.bs.call(self.key, "wait", {"until": [{"js": "location.hash === '#never'"}], "background": True}, "c1")
+        self.assertFalse(got.get("isError"), got)
+        self.bs.unwatch(self.key, "w1", "the user canceled it")
+        time.sleep(0.6)
+        self.assertEqual(sent, [], "a background wait notifies no one")
 
     def test_an_agent_the_user_closed_is_never_woken_its_watch_ended(self):
         """Its agent closed: met or not, the watch ends as WATCH_ENDED -- a note that never wakes it -- and WATCH_MET,

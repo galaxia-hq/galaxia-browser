@@ -7,6 +7,8 @@ core.py does (module doc there):
     tools        core's TOOLS, each call run by its Browsers on the instance's Browser -- and, where the SDK gives its
                  caller `cancelled` (an Event set once the platform cancels the call), what the call waits on ended
                  then (core's `_wait`)
+    notices      a watch an agent set (core's `watch`) said to the user as a notification (`notices.send`; capability
+                 notify), which its click shows at its tab, settled (`notices.clear`) once the watch ends
     its agents   told what the user did there (`here.agents.tell`: the stream "Browser", said by "the user"); each
                  one's messages from the user followed (`events.on`, from its latest when it is first seen): the next
                  one puts away what the user picked and lifts a stop (`Browser.sent`) -- looked for before a tool runs
@@ -37,7 +39,7 @@ Its panel's requests (its galaxia.request and galaxia.stream):
          unwatch {id} (a background wait or watch the agent set, `core.Browsers._away`, cancelled by the user: its
          agent told so, and woken),
          pick {x, y | box}, unpick {id}, dialog {accept, text}, copy {cut}, choose {n, index, value}, find {q, back,
-         again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {n}, tab {action, index, url, to, muted,
+         again}, file {name, data}, chosen {n, ids}, drop {x, y, ids}, reveal {n}, tab {action, index | id, url, to, muted,
          step}, stop, watch {page, visible}, where {i}, download {action: reveal | cancel {n} | folder | seen | clear}
          (the bar's list of its downloads: core.py's `Browser.download_begun`), site {n, answer: hour | always | deny}
          (the user's answer to whether agents of its group may use a site: core.py's `Browsers.answer_site`)
@@ -156,7 +158,19 @@ def setup(galaxia) -> "core.Browsers":
                 return None
         return False
 
-    browsers = core.Browsers(tell, open_agent, agent_name, agent_busy)
+    def notice(key: str, which: str, title: Optional[str] = None, text: str = "", where: Optional[dict] = None) -> None:
+        """The user notified (notices.send, `which` its key; the page's pop-up and its list), or -- no `title` -- that
+        notification settled (notices.clear): a watch's, set and ended (core's `_noticed_user`). Its click opens the
+        Browser's panel, handed `where` (the panel's notices.onOpen)."""
+        here = heres.get(key)
+        if here is None:
+            here = galaxia.at(key)
+        if title is None:
+            here.notices.clear(which)
+        else:
+            here.notices.send(title, text, key=which, where=where)
+
+    browsers = core.Browsers(tell, open_agent, agent_name, agent_busy=agent_busy, notice=notice)
 
     def keep(here, opening: bool = False) -> None:
         """The instance a Browser of the app's (its row made, if it has none yet); at its first use in this process
@@ -424,7 +438,9 @@ def setup(galaxia) -> "core.Browsers":
     @route("POST", "tab")
     def tab(here, body):
         b, action, i = browser(here), _text(body, "action"), int(body.get("index") or 0)
-        which = None if body.get("index") is None else i
+        if body.get("id") is not None:                   # (a tab by its own id: a link's, core.TAB_FORM)
+            i = b.tab_index(_text(body, "id"))
+        which = None if body.get("index") is None and body.get("id") is None else i
         if action == "switch":
             b.switch(i)
         elif action == "close":

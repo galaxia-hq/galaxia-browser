@@ -79,7 +79,12 @@ What each piece is:
                           too); once it fails (`fail_if`), stalls (`stalled`), runs out, its tab closes or the user's x
                           drops it, WAIT_UNMET, which wakes it -- but the user's Esc, its task or its agent closed,
                           WATCH_ENDED, which never does. A wait the agent's call waits on (`_wait`) ends the same ways,
-                          and at once when the call is cancelled (`call`'s `cancelled`)
+                          and at once when the call is cancelled (`call`'s `cancelled`). A watch -- the user's, never a
+                          background wait -- is also said to the user as a notification (`_noticed_user`: Galaxia's
+                          notices.send, the agent that set it named), which shows the Browser at its tab, settled once it
+                          ends however it ends (`_drop`)
+    links to its tabs     each tab's own id (Tab.id), kept with its pages across the Chrome's stop: TAB_FORM,
+                          `ag://browser/tab/<id>?instance=<key>` -- handed ready by the tabs tool and a watch's answer
 
 Standard library only."""
 import base64
@@ -116,6 +121,11 @@ SETTINGS: Dict[str, Any] = {}   # the app's settings (`use`: app.toml's [[settin
                                 # the Chrome it runs; `profile`, whose ("own" or "mine"); `video`, whether as video;
                                 # `unload`, the minutes a tab goes unshown before its page is unloaded
 TOOL_PREFIX = "browser_"    # the tools as agents are given them (the tool gateway's <app>_<tool>)
+APP = "browser"             # the app's name: its links' (`ag://browser/...`)
+TAB_FORM = "tab/<tab>"      # a link to one of a Browser's tabs (app.toml's [[links]]): `ag://browser/tab/<its id>?instance=
+                            # <the Browser's>` -- its id the tab's own (Tab.id), kept as Chrome's target and its number
+                            # are not: the panel shows that tab (panel.js's links.onOpen), "that tab is closed" if gone
+TAB_ID_BYTES = 3            # a tab's id: so many random bytes, as hex (6 characters), one no other tab of its Browser has
 NO_CHROME = "install Google Chrome (or Chromium), or name one in the Browser's settings (the Apps page)"
 TELL_AFTER = 2.0            # seconds after the user last did something in a Browser that it is told its agent
 KEY = re.compile(r"[0-9a-f]{16}")
@@ -1259,8 +1269,12 @@ class Chrome:
 # ---- a Browser's tabs, its viewers, its picks ------------------------------------------------------------------
 
 class Tab:
-    def __init__(self, target: str, session: str, url: str = "", title: str = ""):
+    def __init__(self, target: str, session: str, url: str = "", title: str = "", tid: str = ""):
         self.target, self.session = target, session
+        # its own id, kept with the Browser's pages (`Browser._save`) and given it again when it is opened again after
+        # the Chrome stopped (`live`): a link to the tab (TAB_FORM) stays its own though Chrome's target id changes then
+        # and its number changes as tabs before it close
+        self.id = tid or secrets.token_hex(TAB_ID_BYTES)
         self.url, self.title = url, title
         self.loading = False
         self.starts = 0             # main-frame loads started, ever: an action looks whether one started after it
@@ -1596,7 +1610,8 @@ class Browser:
                 if self.tabs:
                     return cdp
                 for t in self.saved or [{"url": "about:blank"}]:
-                    tab = Tab("", "", t["url"] if _openable(t["url"]) else "about:blank", str(t.get("title") or ""))
+                    tab = Tab("", "", t["url"] if _openable(t["url"]) else "about:blank", str(t.get("title") or ""),
+                              tid=_free_id(self.tabs, str(t.get("id") or "")))
                     icon = str(t.get("icon") or "")
                     tab.icon = icon if len(icon) <= ICON_MAX and re.match(r"(?i)(https?:|data:image/)", icon) else ""
                     tab.unloaded = True
@@ -1628,8 +1643,8 @@ class Browser:
         has (`url`). `by_user`, `sent`: as in `_go`."""
         adopted = target
         target, session = self._target(cdp, target)
-        tab = Tab(target, session, url)
         with self.lock:
+            tab = Tab(target, session, url, tid=_free_id(self.tabs))
             self.tabs.append(tab)
             if select:
                 self.active = len(self.tabs) - 1
@@ -1889,9 +1904,24 @@ class Browser:
         return True
 
     def _kept_tabs(self) -> List[dict]:
-        """Its tabs as its row keeps them (`browser`.tabs): each one's address and title, and its icon."""
+        """Its tabs as its row keeps them (`browser`.tabs): each one's address, title and own id (Tab.id: a link to it
+        stays its own, TAB_FORM), and its icon."""
         with self.lock:
-            return [{"url": t.url, "title": t.title, **({"icon": t.icon} if t.icon else {})} for t in self.tabs]
+            return [{"url": t.url, "title": t.title, "id": t.id, **({"icon": t.icon} if t.icon else {})}
+                    for t in self.tabs]
+
+    def tab_index(self, tid: str) -> int:
+        """The place (from 0) of its tab whose id is `tid` (Tab.id: a link's, TAB_FORM) -- its tabs opened again first
+        if they are not (asleep, or its Chrome stopped: their ids kept, `live`); BrowserError: none such open."""
+        with self.lock:
+            asleep = not self.tabs
+        if asleep:
+            self.live()
+        with self.lock:
+            i = next((n for n, t in enumerate(self.tabs) if t.id == tid), None)
+        if i is None:
+            raise BrowserError(f"that tab ({tid}) is closed", 404)
+        return i
 
     def _tab_of(self, session: Optional[str] = None, target: Optional[str] = None) -> Optional[Tab]:
         with self.lock:
@@ -2390,7 +2420,8 @@ class Browser:
             acting = {"label": self.doing, "box": self.acting.get("box"), "tool": self.doing_tool, "cue": self.doing_cue} \
                 if self.acting and not self.acting_until and self.doing else None   # while it acts (`shown`: after)
             tab = self.tabs[self.active] if self.tabs else None
-            return {"tabs": [{"title": t.title, "url": t.url, "loading": t.loading, "target": t.target, "icon": t.icon,
+            return {"tabs": [{"id": t.id, "title": t.title, "url": t.url, "loading": t.loading, "target": t.target,
+                              "icon": t.icon,
                               "back": t.back, "fwd": t.fwd, "agent": t.agent, "audible": t.audible, "muted": t.muted,
                               "zoom": t.zoom, "unloaded": t.unloaded} for t in self.tabs],
                     "active": self.active, "closed": len(self.closed), "address": self.address_asked, "picks": [{"id": p["id"], "label": p["label"]} for p in self.picks],
@@ -4036,6 +4067,21 @@ def _phrases(b: "Browser", name: str, args: dict, on: Optional[dict], ctx: dict)
     return "", "", ""
 
 
+def _free_id(tabs: List["Tab"], had: str = "") -> str:
+    """A tab's id (Tab.id) none of `tabs` has: `had` (the one it had, kept with its pages) where it is free, else a new
+    one."""
+    taken = {t.id for t in tabs}
+    tid = had if had and re.fullmatch(r"[0-9a-f]{1,32}", had) else ""
+    while not tid or tid in taken:
+        tid = secrets.token_hex(TAB_ID_BYTES)
+    return tid
+
+
+def tab_link(key: str, tab: "Tab") -> str:
+    """The link to `tab` of Browser `key` (TAB_FORM): a click shows that Browser at that tab."""
+    return f"ag://{APP}/tab/{tab.id}?instance={key}"
+
+
 def _openable(url: str) -> bool:
     return bool(re.match(r"(https?|file|about|data|chrome):", url or ""))
 
@@ -4965,9 +5011,14 @@ def instructions() -> str:
         "page may never change by itself, or may not be what you think.\n"
         "- What only the user can do -- tick a box that agrees to something in their name, sign in, pay -- `watch` for "
         "instead: its `until`, what the page shows once they have (the box checked and Create clicked: the next "
-        "page's heading, its address); its `says`, what they are to do, which they see in the Browser's bar. Then tell "
-        "them what to do and end your turn. You are woken by a message from the Browser the moment the page shows "
-        "it -- they need not tell you -- or if it fails or runs out. Never poll or wait in a program for the user.\n\n"
+        "page's heading, its address); its `says`, what they are to do, which they see in the Browser's bar and in a "
+        "notification Galaxia shows them, opening this Browser at that tab. Then tell them what to do, linking the tab "
+        "(its answer gives the link) and end your turn. You are woken by a message from the Browser the moment the "
+        "page shows it -- they need not tell you -- or if it fails or runs out. Never poll or wait in a program for "
+        "the user. The page's own long work (a build, an upload, a report) is a background `wait`, not a watch: it "
+        "notifies no one.\n"
+        "- To point the user to one of this Browser's tabs, link it: `[its name](ag://browser/tab/<its id>?instance="
+        "<this Browser's>)` -- the link the tabs tool gives each tab, ready.\n\n"
         "## Calling from a program\n\n"
         "Pass a script its values as `args` (`args={\"id\": 755}`, read as `args.id`), not written into its text; "
         "write it as a raw string, r\"\"\"...\"\"\". A script that reads much -- fetching every item's data -- is "
@@ -5628,11 +5679,14 @@ TOOLS = [
           {**WAITS, "cancel": CANCEL}),
     _tool("watch", "Be woken once the user has done what only they can do in the page -- ticked a box, signed in, paid: "
           "`until`, checks of what the page shows once they have (as wait's), in the tab shown or `tab`; `says`, what "
-          "they are to do, in a few words they see in the Browser's bar ('you tick I agree and click Create'). Then tell "
-          "them what to do and END YOUR TURN: once every check holds, a message from the Browser starts your next turn "
-          f"-- don't wait or poll for it. It lasts `minutes` ({WATCH_DEFAULT:g} by default, {WATCH_MOST:g} at most), and "
-          "ends unmet, telling you, if its tab closes or the user cancels it or stops you (Esc); `fail_if`, `stalled` "
-          "and `notify` as wait's. No arguments: the waits and watches set.",
+          "they are to do, in a few words they see in the Browser's bar ('you tick I agree and click Create'). It "
+          "NOTIFIES THE USER: a notification saying who asks and what, which opens this Browser at that tab, cleared "
+          "once it ends. Then tell them what to do, linking the tab (the answer gives its link), and END YOUR TURN: once "
+          "every check holds, a message from the Browser starts your next turn -- don't wait or poll for it. It lasts "
+          f"`minutes` ({WATCH_DEFAULT:g} by default, {WATCH_MOST:g} at most), and ends unmet, telling you, if its tab "
+          "closes or the user cancels it or stops you (Esc); `fail_if`, `stalled` and `notify` as wait's. Only for the "
+          "user: what the page does by itself, however long, is a background `wait`, which notifies no one. No "
+          "arguments: the waits and watches set.",
           {"until": UNTIL,
            "says": {"type": "string", "description": "what the user is to do, as they read it in the Browser's bar"},
            "minutes": {"type": "number"},
@@ -5671,10 +5725,14 @@ class Browsers:
     def __init__(self, tell: Optional[Callable[[str, str], None]] = None,
                  open_agent: Optional[Callable[[str, str], Optional[bool]]] = None,
                  agent_name: Optional[Callable[[str, str], str]] = None,
-                 agent_busy: Optional[Callable[[str], Optional[bool]]] = None):
+                 agent_busy: Optional[Callable[[str], Optional[bool]]] = None,
+                 notice: Optional[Callable[..., None]] = None):
         self.tell_fn = tell                              # (key, text): what its agent is told (backend.py's)
         self.agent_busy = agent_busy                     # (key): whether an agent attached to it is in a turn now -- None,
                                                          # not known (backend.py's): its tabs are kept loaded meanwhile
+        # (key, notice key, title, text, where) -> the user notified (Galaxia's notices.send: the page's pop-up, its
+        # list); (key, notice key) -> that notification settled (notices.clear) -- a watch's (`_noticed_user`)
+        self.notice_fn = notice
         self.open_agent = open_agent                     # (key, channel): whether that agent is open -- False closed by
                                                          # the user, None not known (backend.py's): a watch's ends
         self.agent_name = agent_name                     # (key, channel): the agent's name, as the user knows it, or ""
@@ -6133,6 +6191,7 @@ class Browsers:
                            + self._wait_said(b, now))
         with b.lock:
             index = b.tabs.index(tab) if tab in b.tabs else 0
+        spec["tab_id"] = tab.id                          # (its tab after the app's start: by its own id, `_look_at`)
         sig = self._sig(cdp, b, tab, None) if spec.get("notify") else None
         with self.lock:
             taken = set(self.watches.get(key, {}))
@@ -6149,15 +6208,18 @@ class Browsers:
                                         json.dumps(more))))
         self._start_watching()
         b._publish()
+        if kind == "watch":
+            self._noticed_user(w, b, tab, index)
         n = spec.get("notify")
         told = "" if not n else " Meanwhile its notes wake you: " + "; ".join(
             ([f"every {_span(n['every'])}"] if n.get("every") else []) + ([f"on {', '.join(n['on'])}"] if n["on"] else [])
             + ([f"{len(n['milestones'])} milestones"] if n["milestones"] else [])) + "."
         if kind == "watch":
             return _result(f"Watch {wid} set, on tab {index + 1}: once every check holds, a message from the Browser "
-                           f"starts your next turn. Now tell the user what to do ({says}), and end your turn -- don't wait "
-                           f"or poll. It lasts {w['minutes']:g} min; it ends unmet, telling you, if its tab closes or "
-                           "the user cancels it or stops you (Esc)." + told)
+                           f"starts your next turn. The user is notified ({says}); now tell them what to do, linking the "
+                           f"tab -- [this Browser's tab]({tab_link(key, tab)}) -- and end your turn: don't wait or poll. "
+                           f"It lasts {w['minutes']:g} min; it ends unmet, telling you, if its tab closes or the user "
+                           "cancels it or stops you (Esc)." + told)
         return _result(f"Wait {wid} set, on tab {index + 1}: {says}. A message from the Browser starts your next turn "
                        f"once it is met, fails or runs out ({_span(seconds)}) -- end your turn, or do other work; don't "
                        f"wait or poll for it. Not so yet: {'; '.join(unmet)}." + told)
@@ -6204,11 +6266,12 @@ class Browsers:
         if tab is None:
             if w["target"]:                              # (seen in this Chrome, gone from it: the user closed it)
                 return self._end(w, "its tab was closed", wake=True)
-            if w["tab"] >= len(tabs):
+            tab = next((t for t in tabs if t.id == spec.get("tab_id")), None)   # (after the app's start: its tab,
+            if tab is None and w["tab"] >= len(tabs):                          # by its own id, else by its place)
                 w["changed_at"] = now
                 return
-            tab = tabs[w["tab"]]                         # (after the app's start: its tab as it was, by its place --
-            if tab.unloaded:                             # opened lazily: opened now, for the user to act in)
+            tab = tab or tabs[w["tab"]]
+            if tab.unloaded:                             # (opened lazily: opened now, for the user to act in)
                 b._wake(tab)
                 return
             w["target"] = tab.target
@@ -6373,7 +6436,45 @@ class Browsers:
         in_db(lambda conn: conn.execute("DELETE FROM watches WHERE key = ? AND id = ?", (w["key"], w["id"])))
         if b is not None:
             b._publish()
+        if got["kind"] == "watch":
+            self._settle_notice(got)
         return got
+
+    @staticmethod
+    def notice_key(w: dict) -> str:
+        """The key of watch `w`'s notification (notices.send's): its id and when it was set -- the same after the app's
+        restart (`_load_watches`), so a watch kept across it still settles its own, and a later watch of the same id
+        never takes it."""
+        return f"watch:{w['id']}:{int(w['set_at'] * 1000)}"
+
+    def _noticed_user(self, w: dict, b: "Browser", tab: Tab, index: int) -> None:
+        """Watch `w`, just set, said to the user as a notification (Galaxia's notices.send; the Browser's bar shows it
+        too): which agent asks, what they are to do (its `says`) and in which tab -- its `where` the tab's id, so its
+        click shows this Browser at that tab (the panel's notices.onOpen), as a link to the tab does (TAB_FORM). Settled
+        once the watch ends, however (`_drop`). Only a watch: a background wait is the agent's, never the user's."""
+        if self.notice_fn is None:
+            return
+        who = ""
+        try:
+            who = self.agent_name(w["key"], w["channel"]) if self.agent_name is not None else ""
+        except Exception:  # noqa: BLE001 - named as an agent
+            pass
+        b._retitle(tab)
+        page = tab.title or tab.url or "a blank page"
+        try:
+            self.notice_fn(w["key"], self.notice_key(w), f"{who or 'An agent'} needs you in the Browser",
+                           f"{w['says']} -- tab {index + 1}, {page}", {"tab": tab.id, "watch": w["id"]})
+        except Exception:  # noqa: BLE001 - the watch stands: the Browser's bar still shows it
+            pass
+
+    def _settle_notice(self, w: dict) -> None:
+        """Watch `w`'s notification settled (notices.clear): it ended -- met, cancelled, run out, its tab closed, Esc."""
+        if self.notice_fn is None:
+            return
+        try:
+            self.notice_fn(w["key"], self.notice_key(w))
+        except Exception:  # noqa: BLE001 - a notification already gone: nothing to settle
+            pass
 
     def unwatch(self, key: str, wid: str, why: Optional[str]) -> bool:
         """Wait or watch `wid` of Browser `key` dropped -- its agent told `why`, waking it (the user's x); none: it
@@ -8045,8 +8146,9 @@ class Browsers:
             tabs, active = list(b.tabs), b.active
         listed = "\n".join(f"{n + 1}{' (shown)' if n == active else ''}: {t.title or '(no title)'} — {t.url}"
                            f"{' (unloaded: not shown for a while, it loads again as it is used)' if t.unloaded else ''}"
-                           for n, t in enumerate(tabs)) or "no tab is open"
-        return _result(listed)
+                           f" · link {tab_link(b.key, t)}" for n, t in enumerate(tabs)) or "no tab is open"
+        return _result(listed + ("\nTo point the user to a tab, link it in your reply: [its name](its link) -- a click "
+                                 "shows this Browser at that tab." if tabs else ""))
 
     def _t_screenshot(self, b: Browser, args: dict) -> dict:
         tab = b.tab()

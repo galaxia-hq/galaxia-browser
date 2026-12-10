@@ -84,6 +84,13 @@ entry = "panel/index.html"
 [[handles]]
 intent = "open-url"
 
+# A link to one of its tabs, `ag://browser/tab/<its id>?instance=<the Browser's>`: the tab's own id, kept as Chrome's
+# target and the tab's number are not (core.py's TAB_FORM) -- handed ready by the tabs tool and a watch's answer, and
+# opened by a click (its panel's links.onOpen), the Browser shown at that tab.
+[[links]]
+form = "tab/<tab>"
+about = "One of this Browser's tabs, by its own id -- the link the tabs tool and a watch's answer give each, ready: copy it, as tab numbers change when tabs close. A click shows this Browser at that tab."
+
 # which Chrome its Browsers run, whose, and whether its screen is sent as video
 [[settings]]
 name = "chrome"
@@ -123,6 +130,9 @@ default = true
 description = "Its own Chrome's screen sent to the panel as video (H.264) where the panel can play it; off, as pictures (JPEG)."
 
 [capabilities]
+notify = true          # a watch an agent set -- what only the user can do in a page -- said to the user as a notification
+actors = true          # the agent that asks named -- in that notification, and in the bar's question whether agents may use a
+                       # site -- by agents.state: an agent of the group uses its Browsers unattached (DESIGN.md step 44)
 message_agents = true
 native_view = true
 reads = ["user_message"]

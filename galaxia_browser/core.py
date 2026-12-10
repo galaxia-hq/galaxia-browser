@@ -124,6 +124,7 @@ SETTLE_MOST = 3.0           # ... for at most so long, from the action
 MAX_REPORT = 4_000          # the most characters of what an action changed on the page, or of a page it opened
 OPTIONS_WAIT = 3.0          # the most seconds a drop-down that is not a <select> is waited on to show its options
 FRAMES_DEEP = 3             # frames within frames outlined, at most so deep
+FRAMES_ATTACHED = {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}   # (`Browser._attached`)
 CHOOSER_WAIT = 2.0          # the most seconds a button `upload` clicks is waited on to open its page's file chooser
 NEW_PAGE_SHARE = 0.6        # a page with more of its lines new or changed than this since the agent looked: told whole
 WAIT_EVERY = 0.25           # seconds between looks at what a wait waits for (`Browsers._wait`)
@@ -1202,6 +1203,9 @@ class Tab:
         self.net_lock = threading.Lock()
         self.console: "collections.deque" = collections.deque(maxlen=CONSOLE_KEEP)
         self.dialog: Optional[dict] = None
+        # its page's frames of other sites, each run by Chrome in a process of its own: an out-of-process iframe's
+        # target id (its frame's id) -> its session, attached as it comes (Target.setAutoAttach: `Browser._attached`)
+        self.frames: Dict[str, str] = {}
         self.cast: Optional[Tuple[int, int]] = None   # the screencast's size, while it runs
         # what Chrome would show of it itself (UI_JS: `Browser._ui`), the view draws
         self.cursor = ""                                # the pointer's shape, as CSS has it
@@ -1287,6 +1291,26 @@ class Tab:
     def idle(self, now: float) -> bool:
         """Its page loaded, and none of its requests running (`running`) for QUIET seconds."""
         return not self.loading and not self.running(now) and now - self.net_at >= QUIET
+
+
+class FrameTab:
+    """A frame of another site in a tab's page, as the tools act on it -- Chrome runs it in a process of its own: its
+    own session (`session`) and target (`target`, its frame's id, the refs of its elements made with it), else its
+    tab's everything (its loading, its dialog, its log). Its elements' points are the frame's own, which input sent to
+    its session takes as they are; on the screen they are `offset` from the page's."""
+
+    def __init__(self, tab: "Tab", target: str, session: str, owner: Optional[Tuple[str, int]]):
+        object.__setattr__(self, "tab", tab)
+        object.__setattr__(self, "target", target)
+        object.__setattr__(self, "session", session)
+        object.__setattr__(self, "owner", owner)          # (the target it is in, its iframe element's node there)
+        object.__setattr__(self, "title", "")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.tab, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:   # (its own: never its tab's, which its page's are)
+        object.__setattr__(self, name, value)
 
 
 class Viewer:
@@ -1388,6 +1412,8 @@ class Browser:
         # each tab's (target's) page and where it was scrolled to when the agent last looked at it in pixels -- a
         # screenshot of what shows, a script: the points it acts at are of then (`Browsers._still_where`)
         self.shots: Dict[str, Tuple[str, float, float]] = {}
+        # each frame of another site outlined: the target it is in and its iframe element's node there (`_framed`)
+        self.frame_owner: Dict[str, Tuple[str, int]] = {}
         # what it asks the user: whether agents of its group may use a site (`Browsers._ask`), one question a site --
         # {n, site, who, what, at, channels (the agents waiting on it), done (an Event), rule (their answer), late}
         self.asks: List[dict] = []
@@ -1536,6 +1562,7 @@ class Browser:
         for method, params in (*hints, ("Page.enable", {}), ("Runtime.enable", {}), ("Log.enable", {}), ("DOM.enable", {}),
                                network, ("Overlay.enable", {}),
                                ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
+                               ("Target.setAutoAttach", FRAMES_ATTACHED),   # its frames of other sites: `_attached`
                                *themed, *windowless, *native):
             try:
                 cdp.call(method, params, session)
@@ -1634,6 +1661,8 @@ class Browser:
             if params.get("name") == browser_video.BINDING:
                 self._chunk(self.video.got(str(params.get("payload") or "")))
             return
+        if method in ("Target.attachedToTarget", "Target.detachedFromTarget") and session is not None:
+            return self._attached(method, params, session)
         if method.startswith("Target."):
             return self._target_event(method, params)
         tab = self._tab_of(session=session)
@@ -1718,6 +1747,75 @@ class Browser:
         elif method == "Log.entryAdded":
             e = params.get("entry") or {}
             tab.console.append(f"[{e.get('level', 'log')}] {e.get('text', '')}{' ' + e['url'] if e.get('url') else ''}"[:2000])
+
+    def _attached(self, method: str, params: dict, session: str) -> None:
+        """A frame of another site in one of its tabs' pages (an out-of-process iframe, attached as it comes: Target.
+        setAutoAttach), or a frame in one -- kept by its tab (`Tab.frames`), its session the Browser's, so its elements
+        are outlined and acted on through it -- or gone."""
+        info = params.get("targetInfo") or {}
+        sid = str(params.get("sessionId") or "")
+        if method == "Target.detachedFromTarget":
+            with self.lock:
+                for t in self.tabs:
+                    for fid, s in list(t.frames.items()):
+                        if s == sid:
+                            del t.frames[fid]
+            self.browsers.owner.pop(sid, None)
+            return
+        if info.get("type") != "iframe" or not sid:
+            return
+        with self.lock:
+            tab = next((t for t in self.tabs if t.session == session or session in t.frames.values()), None)
+            if tab is not None:
+                tab.frames[str(info.get("targetId") or "")] = sid
+        if tab is None:
+            return
+        self.browsers.owner[sid] = self.key
+        cdp = self.chrome.cdp()                          # (its own frames of other sites: attached too, later --
+        self.chrome.later(lambda: _quietly(lambda: cdp.call("Target.setAutoAttach", FRAMES_ATTACHED, sid)))   # not on
+                                                         # the thread Chrome's events come on)
+
+    def frame_tab(self, target: str) -> Optional["FrameTab"]:
+        """The frame of another site whose target is `target`, in one of its tabs, as the tools act on it -- None if
+        it is in none (gone)."""
+        with self.lock:
+            tab = next((t for t in self.tabs if target in t.frames), None)
+            sid = tab.frames.get(target) if tab is not None else None
+            owner = self.frame_owner.get(target)
+        return FrameTab(tab, target, sid, owner) if tab is not None and sid else None
+
+    def offset(self, cdp: "Cdp", tab: Any) -> Tuple[float, float]:
+        """Where a frame of another site's point (0, 0) is on the page as shown -- its iframe element's content box, in
+        the frame it is in, as far up as the page; (0, 0) for a tab's own page."""
+        x = y = 0.0
+        for _ in range(FRAMES_DEEP + 1):
+            owner = getattr(tab, "owner", None)
+            if owner is None:
+                break
+            parent = self._tab_of(target=owner[0]) or self.frame_tab(owner[0])
+            if parent is None:
+                break
+            try:
+                q = cdp.call("DOM.getContentQuads", {"backendNodeId": owner[1]}, parent.session,
+                             timeout=EXPECT_WAIT).get("quads") or []
+            except BrowserError:
+                q = []
+            if not q:
+                break
+            x, y, tab = x + min(q[0][0::2]), y + min(q[0][1::2]), parent
+        return x, y
+
+    def view_of(self, target: str) -> Any:
+        """The tab shown, or a frame of another site in it, whose target is `target` -- None for another (a tab not
+        shown, or gone)."""
+        with self.lock:
+            shown = self.tabs[self.active] if self.tabs else None
+        if shown is None:
+            return None
+        if shown.target == target:
+            return shown
+        ft = self.frame_tab(target)
+        return ft if ft is not None and ft.tab is shown else None
 
     def _target_event(self, method: str, params: dict) -> None:
         info = params.get("targetInfo") or {}
@@ -3274,11 +3372,11 @@ class Browser:
                                    f"snapshot")
             else:
                 raise BrowserError(f"no element {ref}: take a snapshot for the refs of the page as it is")
-        tab = self._tab_of(target=target)
+        tab = self._tab_of(target=target) or self.frame_tab(target)
         if tab is None:
-            raise BrowserError(f"{ref} was in a tab that is closed now")
+            raise BrowserError(f"{ref} was in a tab that is closed now, or a frame its page no longer has")
         with self.lock:
-            i = self.tabs.index(tab)
+            i = self.tabs.index(getattr(tab, "tab", tab))
         if i != self.active and show:
             self.switch(i, by_user=False)
         cdp = self.chrome.cdp()
@@ -3343,7 +3441,8 @@ class Browser:
             return None
         if not quads:
             return None
-        xs, ys = quads[0][0::2], quads[0][1::2]
+        dx, dy = self.offset(cdp, tab)                   # (a frame of another site's element: where the frame is)
+        xs, ys = [x + dx for x in quads[0][0::2]], [y + dy for y in quads[0][1::2]]
         box = [min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)]
         try:
             obj = cdp.call("DOM.resolveNode", {"backendNodeId": node}, tab.session, timeout=EXPECT_WAIT)["object"]["objectId"]
@@ -3714,6 +3813,14 @@ def _clip(cdp: "Cdp", tab: "Tab", x: float, y: float, w: float, h: float, scale:
     except CdpError:
         px = py = 0.0
     return {"x": x + px, "y": y + py, "width": w, "height": h, "scale": scale}
+
+
+def _quietly(job: Callable[[], Any]) -> None:
+    """`job` done, what Chrome refuses of it let be (a frame gone meanwhile)."""
+    try:
+        job()
+    except BrowserError:
+        pass
 
 
 def _scroll(cdp: "Cdp", tab: "Tab") -> Tuple[float, float]:
@@ -6170,8 +6277,9 @@ class Browsers:
             except BrowserError:
                 pass
         with b.lock:
-            tab = b.tabs[b.active] if b.tabs else None
-        if at and tab is not None and tab.target == at[0] and not tab.dialog:
+            shown = b.tabs[b.active] if b.tabs else None
+        tab = b.view_of(at[0]) if at and shown is not None and not shown.dialog else None   # (or a frame in it)
+        if at and tab is not None:
             cdp = self.chrome.cdp()
             try:
                 cdp.call("DOM.scrollIntoViewIfNeeded", {"backendNodeId": at[1]}, tab.session, timeout=EXPECT_WAIT)
@@ -6199,8 +6307,9 @@ class Browsers:
             on = b.on
             tab = b.tabs[b.active] if b.tabs else None
         box = None                                       # where it is now, if still there: what it did may have moved
-        if marked and on and tab is not None and tab.target == on["el"][0] and not tab.dialog:   # it, or taken it away
-            box = b.box_of(self.chrome.cdp(), tab, on["el"][1])
+        view = b.view_of(on["el"][0]) if marked and on and tab is not None and not tab.dialog else None   # it, or taken
+        if view is not None:                                                                          # it away
+            box = b.box_of(self.chrome.cdp(), view, on["el"][1])
         b.show(True, _phrases(b, name, args, on, ctx)[1], box, on and on["el"])
 
     def _refused(self, b: Browser, name: str, args: dict, ctx: dict, said: str) -> None:
@@ -6444,7 +6553,8 @@ class Browsers:
                 deep: int) -> List[Tuple[str, int, str, str]]:
         """A document's outline (`_entries`) -- the page's, or a frame's in it (`frame`) -- with each frame of the
         same site in it (one Chrome runs in the page's process) outlined under its Iframe line, its elements' refs
-        working as any other's. A frame of another site shows none: its elements live in another process."""
+        working as any other's -- and each of another site, which Chrome runs in a process of its own, through its
+        own session (`Browser.frame_tab`), its keys its own: `<its frame's id>:<node>`."""
         shown = {n["backendDOMNodeId"]: ((n.get("role") or {}).get("value") or "", (n.get("name") or {}).get("value") or "")
                  for n in nodes if n.get("backendDOMNodeId")}
         if frame:
@@ -6462,9 +6572,19 @@ class Browsers:
             try:
                 child = cdp.call("DOM.describeNode", {"backendNodeId": int(key)}, tab.session, timeout=EXPECT_WAIT)["node"]
                 fid = child.get("frameId")
+                with b.lock:
+                    other = getattr(tab, "tab", tab).frames.get(fid) if fid else None
+                if other:                                # a frame of another site: through its own session, its
+                    with b.lock:                         # elements' keys its own (their nodes are its process's)
+                        b.frame_owner[fid] = (tab.target, int(key))
+                    ft = FrameTab(getattr(tab, "tab", tab), fid, other, (tab.target, int(key)))
+                    inner = cdp.call("Accessibility.getFullAXTree", {}, other, timeout=EXPECT_WAIT).get("nodes") or []
+                    for k, d, t, p in self._framed(b, ft, cdp, inner, None, None, deep + 1):
+                        out.append((f"{fid}:{k}", depth + 1 + d, t, f"{fid}:{p}" if p else key))
+                    continue
                 inner = cdp.call("Accessibility.getFullAXTree", {"frameId": fid}, tab.session,
                                  timeout=EXPECT_WAIT).get("nodes") or [] if fid else []
-            except BrowserError:                         # (a frame of another site, or gone)
+            except BrowserError:                         # (gone, or a frame of another site not yet attached)
                 continue
             for k, d, t, p in self._framed(b, tab, cdp, inner, None, fid, deep + 1):
                 out.append((k, depth + 1 + d, t, p or key))
@@ -6695,8 +6815,9 @@ class Browsers:
             b.acting_on(f"{verb} {label}")
             raise BrowserError(f"{label} is not shown on the page (hidden, or of no size): nothing to {verb.split()[0]}")
         q = quads[0]
-        xs, ys = q[0::2], q[1::2]
-        box = [min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)]
+        xs, ys = q[0::2], q[1::2]                        # (a frame of another site's: the frame's own points, which
+        dx, dy = b.offset(cdp, tab)                      # input to its session takes -- on the screen, moved by it)
+        box = [min(xs) + dx, min(ys) + dy, max(xs) - min(xs), max(ys) - min(ys)]
         b.on = self._seen(b, cdp, tab, node, obj, role, name)
         b.acting_on(f"{verb} {label}", box)
         return cdp, tab, node, obj, label, [sum(xs) / 4, sum(ys) / 4]
@@ -6704,6 +6825,7 @@ class Browsers:
     def _after(self, b: Browser, tab: Tab, starts: int, tabs: int, did: str, ui: Optional[int] = None) -> dict:
         """What an action did, told: the page it went to, a tab it opened, a dialog it brought up -- and (`ui`: the
         Browser's `ui_n` before it) a file chooser it opened, or a drop-down or picker, whose list doesn't open."""
+        tab = getattr(tab, "tab", tab)                   # (an action in a frame of another site: its page's)
         self._let_go(b)
         begun = time.time()
         time.sleep(SETTLE)
@@ -7078,8 +7200,8 @@ class Browsers:
         showed."""
         at, node, _ = b.resolve(ref)
         ref = _canon(ref)
-        if at is not tab:
-            raise BrowserError("Not done: `to` is in another tab than what is dragged")
+        if at.target != tab.target:
+            raise BrowserError("Not done: `to` is in another tab, or another frame, than what is dragged")
         role, name = b._ax(cdp, tab, node)
         with b.lock:
             seen = b.named.get(ref)
@@ -7237,6 +7359,7 @@ class Browsers:
         points = True                                    # its points the page's as shown: kept as looked at
         if args.get("ref"):
             _, tab, _, _, label, _ = self._act(b, str(args["ref"]), "looking at")
+            tab = getattr(tab, "tab", tab)               # (an element of a frame of another site: its page's picture)
             box = b.acting["box"] if b.acting else None
             if box:
                 params["clip"] = _clip(cdp, tab, box[0], box[1], max(box[2], 1), max(box[3], 1), scale / dpr)

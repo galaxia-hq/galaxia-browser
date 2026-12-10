@@ -2327,8 +2327,39 @@ class FramesTest(ChromeBase):
         self.assertTrue(self.until(lambda: self.js(f"{frame}.getElementById('out').textContent") == "sent 4411"))
         got = self.call("click", ref=send, expect=[{"ref": code, "js": "el.value === ''"}])   # checked in its frame
         self.assertTrue(got.get("isError"))
-        self.text("navigate", url=url.replace("outer.html", "both.html"))     # another site's frame: no elements,
-        self.assertIn('- Iframe "Elsewhere"', self.text("snapshot"))         # and no error
+        self.text("navigate", url=url.replace("outer.html", "both.html"))     # another site's frame: outlined too
+        self.assertTrue(self.until(lambda: "Send" in self.text("snapshot")))
+        self.assertRegex(self.text("snapshot"), r'- Iframe "Elsewhere" \[e\d+\]\n  .*\n?.*textbox "Code" \[e\d+\]')
+
+    def test_a_frame_of_another_site_is_outlined_checked_and_acted_in_through_its_own_process(self):
+        self.write("pay.html", "<!doctype html><title>Pay box</title><label>Card <input id=card></label>"
+                               "<button onclick=\"out.textContent = 'paid ' + card.value\">Pay now</button><p id=out>unpaid</p>")
+        url = self.serve("shop.html", "<!doctype html><title>Shop</title><h1>Shop</h1><div style=height:150px></div>"
+                                      "<iframe title=Payment style=\"width:400px;height:200px;margin-left:60px\"></iframe>")
+        other = url.replace("localhost", "127.0.0.1").replace("shop.html", "pay.html")
+        self.write("shop.html", "<!doctype html><title>Shop</title><h1>Shop</h1><div style=height:150px></div>"
+                                f"<iframe src={other} title=Payment style=\"width:400px;height:200px;margin-left:60px\"></iframe>")
+        self.text("navigate", url=url)
+        self.assertTrue(self.until(lambda: "Pay now" in self.text("snapshot")))
+        outline = self.text("snapshot")
+        self.assertRegex(outline, r'- Iframe "Payment" \[e\d+\]\n  .*\n?.*textbox "Card" \[e\d+\]')
+        card, pay = self.ref(outline, 'textbox "Card'), self.ref(outline, 'button "Pay now')
+        said = self.text("type", ref=card, text="4242", expect=[{"ref": card, "js": "el.value === '' && document.title === 'Pay box'"}])
+        self.assertIn('Typed 4 characters into textbox "Card"', said)
+        said = self.text("click", ref=pay, expect=[{"ref": card, "js": "el.value === '4242'"}])
+        self.assertIn('Clicked button "Pay now"', said)
+        frame = self.b.frame_tab(self.b.located(pay)[0])
+        paid = lambda: self.bs.chrome.cdp().call("Runtime.evaluate", {"expression": "out.textContent", "returnByValue": True},
+                                                 frame.session)["result"].get("value")
+        self.assertTrue(self.until(lambda: paid() == "paid 4242"), paid())
+        got = self.call("click", ref=pay, expect=[{"ref": card, "js": "el.value === ''"}])   # checked in its frame
+        self.assertTrue(got.get("isError"))
+        self.assertIn('button "Pay now"', self.text("find", text="pay now"))           # found there too
+        dx, dy = self.b.offset(self.bs.chrome.cdp(), frame)                            # where it is on the screen
+        self.assertEqual((round(dx), round(dy)), (68, 230))
+        part = self.text("snapshot", ref=self.ref(outline, 'Iframe "Payment'))          # a part: the frame's own
+        self.assertIn('- textbox "Card"', part)
+        self.assertIn('"paid 4242"', part)
 
 
 MENDS = """<!doctype html><title>Mail</title><h1>Inbox</h1>

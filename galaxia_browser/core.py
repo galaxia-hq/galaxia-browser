@@ -4304,7 +4304,7 @@ def _sweep_uploads() -> None:
 # An element's name as a person would say it: its role or tag and its words (a password field's value never).
 LABEL_JS = r"""function (el) {
   if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return "";
-  el = el.closest('a,button,input,select,textarea,summary,label,[role],[contenteditable=""],[contenteditable=true]') || el;
+  el = el.closest('a,button,input,select,textarea,summary,label,[role],[contenteditable=""],[contenteditable=true],[draggable=true]') || el;
   const tag = el.localName, type = (el.getAttribute('type') || '').toLowerCase();
   const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox'
     : tag === 'textarea' ? 'textbox' : tag === 'input' ? ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',

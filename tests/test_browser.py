@@ -3041,6 +3041,7 @@ POINTS = """<!doctype html><title>Points</title>
 <style>body{margin:0;font:14px sans-serif} .b{position:absolute}</style>
 <canvas id=c class=b width=300 height=150 style="left:20px;top:20px;border:1px solid"></canvas>
 <div id=card class=b role=button aria-label=Card draggable=true style="left:20px;top:200px;width:80px;height:30px;border:1px solid">Card</div>
+<div id=chip class=b draggable=true style="left:120px;top:200px;width:60px;height:30px">Chip</div>
 <div id=list class=b role=region aria-label="Done list" style="left:300px;top:200px;width:150px;height:60px;border:1px dashed">Done</div>
 <input id=r class=b type=range min=0 max=100 value=0 aria-label=Volume style="left:20px;top:300px;width:200px">
 <div id=box class=b style="left:20px;top:400px;width:200px;height:80px;overflow:auto"><div style="height:600px">tall</div></div>
@@ -3107,6 +3108,7 @@ class PointsTest(ChromeBase):
             got = self.call("mouse", **args)
             self.assertTrue(got.get("isError"), args)
             self.assertIn(says, self.said(got))
+        self.assertEqual(self.text("mouse", x=150, y=215, action="hover"), 'The mouse is over div "Chip" at (150, 215).')
         said = self.text("mouse", x=55, y=215)           # what is there, named
         self.assertTrue(said.startswith('Clicked button "Card" at (55, 215).'), said)
 

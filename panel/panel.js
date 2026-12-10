@@ -460,7 +460,7 @@
   // closes it, a drag moves it (bwTabDrag). Drawn again only when they change, and not during a drag.
   function bwTabs(b) {
     const st = b.state || {}, tabs = st.tabs || [], acting = !!(st.acting || st.next);
-    const sig = signature([tabs.map((t) => [t.target, t.title, t.url, t.loading, t.icon, t.agent, t.audible, t.muted]), st.active, acting]);
+    const sig = signature([tabs.map((t) => [t.target, t.title, t.url, t.loading, t.icon, t.agent, t.audible, t.muted, t.unloaded]), st.active, acting]);
     if (sig === b.tabsSig || b.tabDrag) return;
     b.tabsSig = sig;
     b.tabList.replaceChildren(...tabs.map((t, i) => bwTab(b, t, i, i === st.active, acting && i === st.active)));
@@ -480,9 +480,12 @@
         onclick: (ev) => { ev.stopPropagation(); post("tab", { action: "mute", index: i, muted: !t.muted }).catch(bwSay(b)); } },
       strokeIcon(t.muted ? ICONS.muted : ICONS.sound, 14))
       : null;
-    const n = el("div", { class: "t" + (on ? " on" : "") + (t.agent ? " agent" : "") + (acting ? " acting" : ""), role: "tab",
-      "aria-selected": String(on), draggable: "true", "data-i": String(i),
-      title: `${t.title || name}\n${t.url}${t.agent ? "\nOpened by the agent" : ""}${acting ? "\nThe agent is using this tab" : ""}` },
+    // (one unloaded -- not shown for a while, its page closed to free what it held: core.py's `_unload` -- dimmed, as
+    // Chrome's discarded tabs are; shown, it loads again)
+    const n = el("div", { class: "t" + (on ? " on" : "") + (t.agent ? " agent" : "") + (acting ? " acting" : "") + (t.unloaded ? " unloaded" : ""),
+      role: "tab", "aria-selected": String(on), draggable: "true", "data-i": String(i),
+      title: `${t.title || name}\n${t.url}${t.agent ? "\nOpened by the agent" : ""}${acting ? "\nThe agent is using this tab" : ""}` +
+        `${t.unloaded ? "\nUnloaded to save memory: it loads again when shown" : ""}` },
       mark, el("span", { class: "nm", text: name }), sound,
       el("button", { type: "button", class: "x", title: `Close tab (${KEY}W)`, "aria-label": "Close tab",
         onclick: (ev) => { ev.stopPropagation(); post("tab", { action: "close", index: i }).catch(bwSay(b)); } }, strokeIcon(ICONS.close, 12)));

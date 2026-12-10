@@ -105,9 +105,10 @@ class AppModeTest(AppHome):
         self.assertEqual(browser.mode(), "app")
         self.assertTrue(browser.available())
         self.b.saved = [{"url": "http://example.test/a", "title": "A"}]
-        self.b.live()
+        viewer = self.b.join(native=True)                # (its tabs open as a page shows them: core's `live`)
+        self.addCleanup(self.b.leave, viewer)
+        self.assertTrue(until(lambda: "Page.navigate" in app.methods("S-T1")))
         self.assertEqual(app.pages, {"T1": "about:blank"})
-        self.assertIn("Page.navigate", app.methods("S-T1"))
         for method in ("Page.enable", "Runtime.enable", "DOM.enable", "Overlay.enable"):
             self.assertIn(method, app.methods("S-T1"))
         for method in WINDOWLESS:                       # the app's native page has its own size and choosers, prompts
@@ -158,7 +159,7 @@ class AppModeTest(AppHome):
         # (laid out at it while no pane shows it, not at 0 x 0: the app sizes a hidden page by emulation)
         app = FakeApp(self.bs.chrome)
         self.b.resize(900, 600, 2)
-        self.b.live()
+        self.b.live(loaded=True)                         # (a tool's: its tab in front opened)
         made = [p for m, p, _ in app.sent if m == "Target.createTarget"]
         self.assertEqual(made, [{"url": "about:blank", "width": 900, "height": 600}])
 

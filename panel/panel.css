@@ -21,6 +21,7 @@ body { background: var(--surface); color: var(--ink); font: 13px/1.4 system-ui, 
 .bw-tabs .t.on { background: var(--surface); color: var(--ink); }
 .bw-tabs .t.acting { box-shadow: inset 0 -2px 0 #E8590C; }
 .bw-tabs .t.dragging { opacity: .5; }
+.bw-tabs .t.unloaded:not(.on) .ic, .bw-tabs .t.unloaded:not(.on) .nm { opacity: .55; }
 .bw-tabs .t.drop-l { box-shadow: inset 2px 0 0 #2563EB; }
 .bw-tabs .t.drop-r { box-shadow: inset -2px 0 0 #2563EB; }
 .bw-tabs .t .ic { position: relative; flex: none; display: grid; place-items: center; width: 16px; height: 16px; }

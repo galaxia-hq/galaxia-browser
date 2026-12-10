@@ -753,7 +753,7 @@
  },
  {
   "name": "tabs",
-  "description": "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1, or `url`: text its address or title holds).",
+  "description": "The tabs: list them, open a new one (`url`), switch to one or close one (`index`, from 1, or `url`: text its address or title holds). A tab not shown for a while may be unloaded, as Chrome discards tabs (listed so): it loads again, fresh, as it is used.",
   "input_schema": {
    "type": "object",
    "properties": {

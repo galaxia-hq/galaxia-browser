@@ -129,7 +129,29 @@ def setup(galaxia) -> "core.Browsers":
         except GalaxiaError:
             return ""
 
-    browsers = core.Browsers(tell, open_agent, agent_name)
+    def agent_busy(key: str) -> Optional[bool]:
+        """Whether an agent attached to Browser `key` is in a turn now (agents.state: its turn not over) -- its tabs then
+        kept loaded, as it may come back to them; None, not known."""
+        here = heres.get(key)
+        try:
+            if here is None:
+                here = galaxia.at(key)
+            channels = here.agents.attached()
+        except NotFound:
+            return False
+        except GalaxiaError:
+            return None
+        for channel in channels:
+            try:
+                if (here.agents.state(channel) or {}).get("turn_over") is False:
+                    return True
+            except NotFound:
+                continue
+            except GalaxiaError:
+                return None
+        return False
+
+    browsers = core.Browsers(tell, open_agent, agent_name, agent_busy)
 
     def keep(here, opening: bool = False) -> None:
         """The instance a Browser of the app's (its row made, if it has none yet); at its first use in this process

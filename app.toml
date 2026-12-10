@@ -92,6 +92,13 @@ default = "ask"
 description = "ask: an agent's first action on, or look at, a site asks you first, in the Browser's bar -- allowed for an hour, always, or not, for the agents of its group; this computer's own pages (localhost, files) never ask. any: agents use any site."
 
 [[settings]]
+name = "unload"
+label = "Unload tabs not shown for (minutes)"
+type = "string"
+default = "10"
+description = "A tab no panel has shown for so many minutes has its page closed, freeing its memory and the connections it holds, as Chrome discards tabs: its address and title are kept, and it loads again when it is shown or its agent uses it (its back and forward history lost). Kept loaded: a tab its agent used in the last 5 minutes or is in a turn on, one a watch waits on, one with a form filled in, a dialog open, a download running or sound playing. 0: never."
+
+[[settings]]
 name = "video"
 label = "Send the screen as video"
 type = "boolean"

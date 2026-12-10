@@ -606,3 +606,21 @@ test("with no watch set, nothing is said under the bar", async ({ page }) => {
   await expect(panel(page).locator(".bw-feed .line .tx")).toHaveText("No agent actions yet");
   await expect(panel(page).locator(".bw-waits")).toBeHidden();
 });
+
+test("a tab unloaded -- not shown for a while, its page closed to free what it held -- is dimmed in the strip, and says so", async ({
+  page,
+}) => {
+  await browserActors(page);
+  const tabs = [
+    { title: "Invoices", url: "https://example.com/invoices", loading: false, target: "T1" },
+    { title: "Docs", url: "https://example.com/docs", loading: false, target: "", unloaded: true },
+  ];
+  await answer(page, "stream", (route) => route.fulfill(screen(events([{ actions: [], tabs }], "", 60000))));
+  await openOwn(page);
+  const strip = panel(page).locator(".bw-tabs .t");
+  await expect(strip).toHaveCount(2);
+  await expect(strip.nth(0)).not.toHaveClass(/\bunloaded\b/);
+  await expect(strip.nth(1)).toHaveClass(/\bunloaded\b/);
+  await expect(strip.nth(1)).toHaveAttribute("title", /Unloaded to save memory: it loads again when shown/);
+  await expect(strip.nth(1).locator(".nm")).toHaveCSS("opacity", "0.55");
+});

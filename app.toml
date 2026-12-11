@@ -74,6 +74,10 @@ shape = "notice"
 line = "{what}"
 wakes = true
 
+[[events]]
+name = "browser.pending_notification"
+description = "A Browser wait or watch scheduled for an agent, or removed after it finishes or is cancelled."
+
 [backend]
 command = ["python", "-m", "galaxia_browser.backend"]
 

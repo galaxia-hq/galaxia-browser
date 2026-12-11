@@ -2016,6 +2016,8 @@ class WatchTest(ChromeBase):
         return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
 
     def test_the_agent_that_set_it_is_told_once_the_user_did_it_and_it_is_gone(self):
+        pending = []
+        self.bs.notification = lambda watch, active: pending.append((watch["channel"], watch["id"], active))
         got = self.watch(until=self.ticked, says="you tick I agree")
         self.assertFalse(got.get("isError"), got)
         self.assertTrue(self.said(got).startswith("Watch w1 set, on tab 1: once every check holds, a message from the "
@@ -2037,6 +2039,7 @@ class WatchTest(ChromeBase):
         self.assertFalse(self.bs.waits())
         time.sleep(1.2)
         self.assertEqual(len(self.noted), 1, "told once")
+        self.assertEqual(pending, [("c1", "w1", True), ("c1", "w1", False)])
 
     def test_one_already_met_is_not_set_and_what_a_watch_takes(self):
         self.click_as_user(self.agree)

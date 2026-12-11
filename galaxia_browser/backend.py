@@ -170,7 +170,20 @@ def setup(galaxia) -> "core.Browsers":
         else:
             here.notices.send(title, text, key=which, where=where)
 
-    browsers = core.Browsers(tell, open_agent, agent_name, agent_busy=agent_busy, notice=notice)
+    def notification(watch: dict, pending: bool) -> None:
+        """A passive Chat entry for the agent who scheduled this watch or wait."""
+        try:
+            here = heres.get(watch["key"]) or galaxia.at(watch["key"])
+            key = f"{watch['key']}:{watch['id']}:{watch['set_at']:.9f}"
+            payload = {"key": key, "kind": watch["kind"], "label": watch["says"], "started": watch["set_at"],
+                       "expires": watch["until"], "pending": pending}
+            here.events.insert([{"type": "browser.pending_notification", "id": key + (":set" if pending else ":end"),
+                                 "payload": payload}], channel=watch["channel"])
+        except GalaxiaError:
+            pass  # The watch still runs if Chat's record could not be written.
+
+    browsers = core.Browsers(tell, open_agent, agent_name, agent_busy=agent_busy, notice=notice,
+                             notification=notification)
 
     def keep(here, opening: bool = False) -> None:
         """The instance a Browser of the app's (its row made, if it has none yet); at its first use in this process

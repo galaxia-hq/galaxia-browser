@@ -5726,13 +5726,15 @@ class Browsers:
                  open_agent: Optional[Callable[[str, str], Optional[bool]]] = None,
                  agent_name: Optional[Callable[[str, str], str]] = None,
                  agent_busy: Optional[Callable[[str], Optional[bool]]] = None,
-                 notice: Optional[Callable[..., None]] = None):
+                 notice: Optional[Callable[..., None]] = None,
+                 notification: Optional[Callable[[dict, bool], None]] = None):
         self.tell_fn = tell                              # (key, text): what its agent is told (backend.py's)
         self.agent_busy = agent_busy                     # (key): whether an agent attached to it is in a turn now -- None,
                                                          # not known (backend.py's): its tabs are kept loaded meanwhile
         # (key, notice key, title, text, where) -> the user notified (Galaxia's notices.send: the page's pop-up, its
         # list); (key, notice key) -> that notification settled (notices.clear) -- a watch's (`_noticed_user`)
         self.notice_fn = notice
+        self.notification = notification
         self.open_agent = open_agent                     # (key, channel): whether that agent is open -- False closed by
                                                          # the user, None not known (backend.py's): a watch's ends
         self.agent_name = agent_name                     # (key, channel): the agent's name, as the user knows it, or ""
@@ -6031,7 +6033,15 @@ class Browsers:
             r["minutes"] = round((r["until"] - r["set_at"]) / 60)
             self.watches.setdefault(r["key"], {})[r["id"]] = self._fresh(r, now)
         if self.watches:
+            for watches in self.watches.values():
+                for w in watches.values():
+                    if w["until"] > now:
+                        self._publish_notification(w, True)
             self._start_watching()
+
+    def _publish_notification(self, watch: dict, pending: bool) -> None:
+        if self.notification is not None:
+            self.notification(watch, pending)
 
     @staticmethod
     def _fresh(w: dict, since: float) -> dict:
@@ -6200,12 +6210,13 @@ class Browsers:
                              "tab": index, "set_at": now, "until": now + seconds, "target": tab.target,
                              "minutes": seconds / 60}, now)
             w.update(url_seen=tab.url, unmet=unmet, note_sig=sig)
+            more = {k: v for k, v in spec.items() if k != "until"}
+            in_db(lambda conn: conn.execute(
+                "INSERT OR REPLACE INTO watches (key, id, channel, checks, says, tab, set_at, until, kind, more) VALUES (?, ?, "
+                "?, ?, ?, ?, ?, ?, ?, ?)", (key, wid, channel, json.dumps(spec["until"]), says, index, now, w["until"], kind,
+                                            json.dumps(more))))
+            self._publish_notification(w, True)
             self.watches.setdefault(key, {})[wid] = w
-        more = {k: v for k, v in spec.items() if k != "until"}
-        in_db(lambda conn: conn.execute(
-            "INSERT OR REPLACE INTO watches (key, id, channel, checks, says, tab, set_at, until, kind, more) VALUES (?, ?, "
-            "?, ?, ?, ?, ?, ?, ?, ?)", (key, wid, channel, json.dumps(spec["until"]), says, index, now, w["until"], kind,
-                                        json.dumps(more))))
         self._start_watching()
         b._publish()
         if kind == "watch":
@@ -6433,7 +6444,9 @@ class Browsers:
             b = self.open.get(w["key"])
         if got is None:
             return None
-        in_db(lambda conn: conn.execute("DELETE FROM watches WHERE key = ? AND id = ?", (w["key"], w["id"])))
+        in_db(lambda conn: conn.execute("DELETE FROM watches WHERE key = ? AND id = ? AND set_at = ?",
+                                        (w["key"], w["id"], w["set_at"])))
+        self._publish_notification(got, False)
         if b is not None:
             b._publish()
         if got["kind"] == "watch":

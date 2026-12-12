@@ -11,7 +11,7 @@ version = "1"
 description = "a browser you and an agent use together"
 instances = "many"
 access = "task"
-galaxia = "1.12"
+galaxia = "1.22"
 instructions_file = "instructions.md"
 tools_file = "tools.json"
 mark = "mark.svg"
@@ -83,6 +83,11 @@ command = ["python", "-m", "galaxia_browser.backend"]
 
 [panel]
 entry = "panel/index.html"
+
+[[dock_actions]]
+label = "New Window"
+new = true
+where = "window"
 
 # a link clicked in the platform: opened in a Browser of its agent's task
 [[handles]]

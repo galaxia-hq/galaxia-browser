@@ -6635,7 +6635,7 @@ class Browsers:
             b.doing = ""
             b.acted()
 
-    # -- the sites agents may use: SETTINGS["sites"] "ask" (by default: the user asked, in the Browser's bar), or "any"
+    # -- the sites agents may use: SETTINGS["sites"] "any" (default), or "ask" in the Browser's bar
 
     def _gated(self, b: Browser, name: str, args: dict) -> str:
         """The address of the site a call needs the user's leave for: where `navigate` (or a new tab) goes, the tab a
@@ -6661,13 +6661,16 @@ class Browsers:
         return row["rule"]
 
     def _gate(self, b: Browser, url: str, name: str, channel: Optional[str]) -> None:
-        """Nothing if the agent may use the site of `url` -- this computer's own, or one the user allowed agents of the
-        Browser's group, or any site (SETTINGS "sites": "any") -- else the user asked (`_ask`): a BrowserError if they
-        don't allow it, or have not answered in ASK_WAIT seconds."""
+        """Honor the group's active rule for the site. Ask about an undecided site only in "ask" mode.
+        Raise BrowserError if the user denies access or has not answered in ASK_WAIT seconds."""
         site = _site_key(url)
-        if site is None or str(SETTINGS.get("sites") or "ask") == "any":
+        if site is None:
             return
-        rule = self._rule(b.gatherer, site) or self._ask(b, site, name, channel)
+        rule = self._rule(b.gatherer, site)
+        if not rule:
+            if SETTINGS.get("sites") != "ask":
+                return
+            rule = self._ask(b, site, name, channel)
         if rule == "allow":
             return
         if rule == "deny":

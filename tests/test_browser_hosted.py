@@ -78,7 +78,7 @@ class AppTest(Faked):
         self.assertTrue(all(t.handled_by == "backend" for t in m.tools))
         self.assertEqual(m.instructions.strip(), core.instructions().strip())            # instructions.md: core's
         self.assertEqual([(s.name, s.type, s.default, s.from_config) for s in m.settings],
-                         [("chrome", "path", "", ""), ("profile", "choice", "own", ""), ("sites", "choice", "ask", ""),
+                         [("chrome", "path", "", ""), ("profile", "choice", "own", ""), ("sites", "choice", "any", ""),
                           ("unload", "string", "10", ""), ("video", "boolean", True, "")])
         # (a watch said to the user as a notification, the agent that set it named: notify, actors)
         self.assertEqual((m.capabilities.notify, m.capabilities.actors), (True, True))
@@ -102,15 +102,15 @@ class AppTest(Faked):
 
     def test_its_settings_given_its_core_at_its_start_and_as_the_user_changes_them(self):
         fake, bs = self.fake()
-        self.assertEqual(core.SETTINGS, {"chrome": "", "profile": "own", "sites": "ask", "unload": "10",
+        self.assertEqual(core.SETTINGS, {"chrome": "", "profile": "own", "sites": "any", "unload": "10",
                                          "video": True})   # (defaults)
         self.assertEqual((core.mode(), core.video_on(), core.unload_after()), ("own", True, 600.0))
         exe = os.path.join(self.root, "chrome")
         with open(exe, "w") as fh:
             fh.write("#!/bin/sh\n")
         os.chmod(exe, 0o755)
-        fake.set_settings(chrome=exe, profile="mine", video=False, unload="0")
-        self.assertTrue(until(lambda: core.mode() == "mine"))
+        fake.set_settings(chrome=exe, profile="mine", sites="ask", video=False, unload="0")
+        self.assertTrue(until(lambda: core.mode() == "mine" and core.SETTINGS["sites"] == "ask"))
         self.assertEqual((core.executable(), core.video_on(), core.unload_after()), (exe, False, 0.0))
 
     def test_what_the_user_does_is_told_its_agents_in_their_channels(self):

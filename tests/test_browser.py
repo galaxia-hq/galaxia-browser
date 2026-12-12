@@ -3645,6 +3645,7 @@ class SitesTest(ChromeBase):
         return "\n".join(c["text"] for c in got["content"] if c.get("type") == "text")
 
     def test_a_site_is_asked_once_and_allowed_for_the_group(self):
+        self.settings(sites="ask")
         out = self.calling("navigate", url=self.url)
         ask = self.asked()
         self.assertEqual((ask["site"], ask["who"]), ("localhost", "Booking agent"))
@@ -3681,6 +3682,7 @@ class SitesTest(ChromeBase):
         self.assertEqual(self.b.state()["asks"], [])
 
     def test_an_answer_after_the_call_stopped_waiting_wakes_the_agent(self):
+        self.settings(sites="ask")
         with mock.patch.object(browser, "ASK_WAIT", 0.5):
             got = self.bs.call(self.key, "navigate", checked("navigate", {"url": self.url}), "c1")
         said = self.said(got)
@@ -3698,6 +3700,7 @@ class SitesTest(ChromeBase):
             self.assertIn("Not done yet", self.said(self.call("snapshot")))
 
     def test_an_action_that_goes_to_another_site_tells_none_of_its_page(self):
+        self.settings(sites="ask")
         out = self.calling("navigate", url=self.url)
         self.bs.answer_site(self.key, self.asked()["n"], "hour")
         self.assertTrue(self.until(lambda: "got" in out, 10))
@@ -3713,8 +3716,22 @@ class SitesTest(ChromeBase):
         self.assertNotIn("Secret page words", said)
         self.assertIn("did not allow", self.said(self.call("snapshot")))
 
-    def test_any_site_where_the_setting_says_so(self):
-        self.settings(sites="any")
+    def test_any_site_is_allowed_by_default(self):
+        self.assertFalse(self.call("navigate", url=self.other).get("isError"))
+        self.assertEqual(self.b.state()["asks"], [])
+
+    def test_new_default_honors_an_existing_site_denial_until_it_expires(self):
+        self.settings(sites="ask")
+        out = self.calling("navigate", url=self.other)
+        self.assertTrue(self.bs.answer_site(self.key, self.asked()["n"], "deny"))
+        self.assertTrue(self.until(lambda: "got" in out, 10))
+        self.assertTrue(out["got"].get("isError"))
+
+        self.settings()  # The site decision survives when the app follows the new default.
+        got = self.call("navigate", url=self.other)
+        self.assertIn("did not allow agents to use 127.0.0.1", self.said(got))
+        self.assertFalse(self.call("navigate", url=self.url).get("isError"))
+        browser.in_db(lambda conn: conn.execute("UPDATE sites SET until = ?", (time.time() - 1,)))
         self.assertFalse(self.call("navigate", url=self.other).get("isError"))
         self.assertEqual(self.b.state()["asks"], [])
 

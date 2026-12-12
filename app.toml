@@ -116,8 +116,8 @@ name = "sites"
 label = "Sites agents may use"
 type = "choice"
 choices = ["ask", "any"]
-default = "ask"
-description = "ask: an agent's first action on, or look at, a site asks you first, in the Browser's bar -- allowed for an hour, always, or not, for the agents of its group; this computer's own pages (localhost, files) never ask. any: agents use any site."
+default = "any"
+description = "ask: an agent's first action on, or look at, a site asks you first, in the Browser's bar -- allowed for an hour, always, or not, for the agents of its group; this computer's own pages (localhost, files) never ask. any: agents use sites without asking; active site denials still apply."
 
 [[settings]]
 name = "unload"
